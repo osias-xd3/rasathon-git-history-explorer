@@ -302,4 +302,54 @@ describe("App workspace state safety", () => {
     );
     expect(mockedApi.resolveCommitRange).not.toHaveBeenCalled();
   });
+
+  test("keeps active repo intact on failed createRepo and ignores late createRepo after repo switch", async () => {
+    const repo1 = makeRepo("repo-1", "alpha", "ready");
+    const repo2 = makeRepo("repo-2", "beta", "ready");
+    mockedApi.listRepos.mockResolvedValue([repo1, repo2]);
+    mockedApi.getRepo.mockImplementation(async (id) => (id === "repo-1" ? repo1 : repo2));
+    mockedApi.listCommits.mockImplementation(async (id) =>
+      id === "repo-1" ? makeCommits("aaa") : makeCommits("bbb"),
+    );
+
+    // (a) Invalid URL fails createRepo while repo-1 is active -> repo-1 remains visible
+    mockedApi.createRepo.mockRejectedValueOnce(new Error("Invalid GitHub URL"));
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
+
+    const urlInput = screen.getByLabelText(/github repository url/i);
+    fireEvent.change(urlInput, { target: { value: "https://example.com/not-github" } });
+    fireEvent.click(screen.getByRole("button", { name: /analyze repo/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Invalid GitHub URL/i);
+    expect(screen.getByText("aaa second commit")).toBeInTheDocument();
+    expect(screen.getByLabelText(/recent repositories/i)).toHaveValue("repo-1");
+
+    // (b) Pending createRepo superseded by selectRepo(repo-2) must not hijack activeRepoId or subscribe SSE
+    let resolvePendingCreate!: (val: { repo_id: string }) => void;
+    mockedApi.createRepo.mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolvePendingCreate = res;
+        }),
+    );
+
+    fireEvent.change(urlInput, { target: { value: "https://github.com/org/slow-repo" } });
+    fireEvent.click(screen.getByRole("button", { name: /analyze repo/i }));
+    await waitFor(() => expect(mockedApi.createRepo).toHaveBeenCalledTimes(2));
+
+    fireEvent.change(screen.getByLabelText(/recent repositories/i), {
+      target: { value: "repo-2" },
+    });
+    await waitFor(() => expect(screen.getByText("bbb second commit")).toBeInTheDocument());
+
+    act(() => {
+      resolvePendingCreate({ repo_id: "slow-repo-999" });
+    });
+
+    expect(mockedApi.subscribeRepoProgress).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/recent repositories/i)).toHaveValue("repo-2");
+    expect(screen.getByText("bbb second commit")).toBeInTheDocument();
+  });
 });

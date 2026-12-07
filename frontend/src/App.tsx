@@ -241,27 +241,56 @@ export function App() {
   }, [abortInFlightRepoWork, refreshRepos, refreshSettings, selectRepo]);
 
   const handleIngest = async (url: string, allowOversized: boolean) => {
-    sseCleanupRef.current?.();
-    sseCleanupRef.current = null;
-    abortInFlightRepoWork();
+    repoSwitchSeqRef.current += 1;
+    const reqId = repoSwitchSeqRef.current;
+    repoSwitchAbortRef.current?.abort();
+    const controller = new AbortController();
+    repoSwitchAbortRef.current = controller;
+
     setIngesting(true);
     setIngestionError(null);
-    setProgress(null);
-    setActiveRepo(null);
-    setActiveScope({ type: "repo" });
-    setSelectedCommit(null);
-    setSelectedRange(null);
-    setExplanation(null);
-    setExplanationError(null);
-    setCommits([]);
-    setBranches([]);
-    setAuthors([]);
-    setTotalCommits(0);
 
     try {
-      const { repo_id: repoId } = await api.createRepo(url, allowOversized);
+      const { repo_id: repoId } = await api.createRepo(
+        url,
+        allowOversized,
+        controller.signal,
+      );
+      if (repoSwitchSeqRef.current !== reqId) {
+        return;
+      }
+
+      sseCleanupRef.current?.();
+      sseCleanupRef.current = null;
+
+      commitsSeqRef.current += 1;
+      commitsAbortRef.current?.abort();
+      commitsAbortRef.current = null;
+
+      selectionSeqRef.current += 1;
+      selectionAbortRef.current?.abort();
+      selectionAbortRef.current = null;
+
+      explanationSeqRef.current += 1;
+      explanationAbortRef.current?.abort();
+      explanationAbortRef.current = null;
+
       activeRepoIdRef.current = repoId;
       setActiveRepoId(repoId);
+      setActiveRepo(null);
+      setProgress(null);
+      setActiveScope({ type: "repo" });
+      setSelectedCommit(null);
+      setSelectedRange(null);
+      setCommitLoading(false);
+      setRangeLoading(false);
+      setExplanation(null);
+      setExplanationLoading(false);
+      setExplanationError(null);
+      setCommits([]);
+      setBranches([]);
+      setAuthors([]);
+      setTotalCommits(0);
 
       sseCleanupRef.current = api.subscribeRepoProgress(
         repoId,
@@ -293,6 +322,9 @@ export function App() {
         },
       );
     } catch (err) {
+      if (isAbortError(err) || repoSwitchSeqRef.current !== reqId) {
+        return;
+      }
       setIngesting(false);
       setIngestionError(err instanceof Error ? err.message : "Failed to start ingestion.");
     }

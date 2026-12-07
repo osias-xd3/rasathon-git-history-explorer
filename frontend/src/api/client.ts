@@ -59,10 +59,12 @@ export async function listRepos(): Promise<RepoSummary[]> {
 export async function createRepo(
   url: string,
   allowOversized = false,
+  signal?: AbortSignal,
 ): Promise<{ repo_id: string }> {
   return requestJson<{ repo_id: string }>("/api/repos", {
     method: "POST",
     body: JSON.stringify({ url, allow_oversized: allowOversized }),
+    signal,
   });
 }
 
