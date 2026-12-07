@@ -1133,23 +1133,7 @@ export function App() {
                 onSelectCommit={(sha) => void jumpToCommit(sha)}
                 onAskChatbot={handleAskChatbot}
               />
-            ) : activeTab === "health" ? (
-            <CodeHealthPanel
-              key={activeRepoId ?? "none"}
-              health={codeHealth}
-              loading={codeHealthLoading}
-              error={codeHealthError}
-              onSelectFile={jumpToFile}
-              onFilterByAuthor={handleFilterByAuthor}
-              onAskChatbot={handleAskChatbot}
-              onRetry={() => {
-                if (activeRepoId) {
-                  lastHealthRequestRepoRef.current = activeRepoId;
-                  void loadCodeHealth(activeRepoId);
-                }
-              }}
-            />
-          ) : (
+            ) : (
               <CommitInspector
                 key={activeRepoId ?? "none"}
                 commit={selectedCommit}

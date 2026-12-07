@@ -29,5 +29,6 @@ async def get_code_health(
         min_co_change_support,
         min_owner_commits,
         single_owner_threshold,
+        persist=False,
     )
     return {"repo_id": repo_id, **health}

@@ -260,13 +260,32 @@ def test_insights_health_endpoint_and_pipeline_integration(tmp_path: Path):
         assert any(area["module_id"] == "src/auth" for area in payload["single_owner_areas"])
         assert all(area["label"] == "Single-Owner Area" for area in payload["single_owner_areas"])
 
-        # Custom threshold query override
+        # Custom threshold query override should NOT mutate persisted SQLite rows
+        with db.connect() as conn:
+            before_co = conn.execute(
+                "SELECT file_a, file_b, support, confidence FROM co_changes ORDER BY file_a, file_b"
+            ).fetchall()
+            before_own = conn.execute(
+                "SELECT scope_type, scope_id, author_email, commits FROM ownership_stats ORDER BY scope_type, scope_id, author_email"
+            ).fetchall()
+
         resp_relaxed = client.get(
             f"/api/repos/{repo_id}/insights/health",
-            params={"min_owner_commits": 10},
+            params={"min_owner_commits": 99, "min_co_change_support": 99},
         )
         assert resp_relaxed.status_code == 200
         assert resp_relaxed.json()["single_owner_areas"] == []
+        assert resp_relaxed.json()["co_changes"] == []
+
+        with db.connect() as conn:
+            after_co = conn.execute(
+                "SELECT file_a, file_b, support, confidence FROM co_changes ORDER BY file_a, file_b"
+            ).fetchall()
+            after_own = conn.execute(
+                "SELECT scope_type, scope_id, author_email, commits FROM ownership_stats ORDER BY scope_type, scope_id, author_email"
+            ).fetchall()
+        assert [tuple(r) for r in after_co] == [tuple(r) for r in before_co]
+        assert [tuple(r) for r in after_own] == [tuple(r) for r in before_own]
 
         missing = client.get("/api/repos/nonexistent-repo/insights/health")
         assert missing.status_code == 404

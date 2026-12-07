@@ -72,8 +72,9 @@ def compute_code_health(
     single_owner_threshold: float = 0.80,
     module_files_override: dict[str, str] | None = None,
     module_names_override: dict[str, str] | None = None,
+    persist: bool = True,
 ) -> dict[str, Any]:
-    """Compute hotspots, co-change pairs, and ownership stats, persisting co_changes & ownership_stats."""
+    """Compute hotspots, co-change pairs, and ownership stats, optionally persisting co_changes & ownership_stats."""
     with db.connect() as conn:
         repo_row = conn.execute("SELECT default_branch FROM repos LIMIT 1").fetchone()
         branch_rows = conn.execute(
@@ -445,26 +446,27 @@ def compute_code_health(
         )
     )
 
-    co_change_rows = [
-        (item["file_a"], item["file_b"], item["support"], item["confidence"])
-        for item in co_changes
-    ]
+    if persist:
+        co_change_rows = [
+            (item["file_a"], item["file_b"], item["support"], item["confidence"])
+            for item in co_changes
+        ]
 
-    with db.connect() as conn:
-        conn.execute("DELETE FROM co_changes")
-        conn.execute("DELETE FROM ownership_stats")
-        conn.executemany(
-            "INSERT INTO co_changes (file_a, file_b, support, confidence) VALUES (?, ?, ?, ?)",
-            co_change_rows,
-        )
-        conn.executemany(
-            """
-            INSERT INTO ownership_stats (
-                scope_type, scope_id, author_email, author_name, commits, lines_touched, last_commit_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            ownership_rows,
-        )
+        with db.connect() as conn:
+            conn.execute("DELETE FROM co_changes")
+            conn.execute("DELETE FROM ownership_stats")
+            conn.executemany(
+                "INSERT INTO co_changes (file_a, file_b, support, confidence) VALUES (?, ?, ?, ?)",
+                co_change_rows,
+            )
+            conn.executemany(
+                """
+                INSERT INTO ownership_stats (
+                    scope_type, scope_id, author_email, author_name, commits, lines_touched, last_commit_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                ownership_rows,
+            )
 
     return {
         "file_hotspots": file_hotspots,

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { App } from "../../App";
 import * as api from "../../api/client";
 import type {
+  CodeHealthResponse,
   CommitDetail,
   CommitListResponse,
   DependencyGranularity,
@@ -26,6 +27,7 @@ vi.mock("../../api/client", async () => {
     explainCommit: vi.fn(),
     explainRange: vi.fn(),
     getDependencies: vi.fn(),
+    getCodeHealth: vi.fn(),
     explainModule: vi.fn(),
     streamChat: vi.fn(),
     getLLMSettings: vi.fn(),
@@ -595,5 +597,69 @@ describe("App workspace state safety", () => {
     expect(capturedSignal?.aborted).toBe(true);
     expect(screen.queryByText("What changed in repo 1?")).not.toBeInTheDocument();
     expect(screen.queryByText(/Repo1 answer in progress/)).not.toBeInTheDocument();
+  });
+
+  test("renders CodeHealthPanel exactly once when switching to Code Health tab", async () => {
+    const repo1 = makeRepo("repo-1", "alpha", "ready");
+    mockedApi.listRepos.mockResolvedValue([repo1]);
+    mockedApi.getRepo.mockResolvedValue(repo1);
+    mockedApi.listCommits.mockResolvedValue(makeCommits("aaa"));
+
+    const healthPayload: CodeHealthResponse = {
+      repo_id: "repo-1",
+      file_hotspots: [
+        {
+          path: "src/app.py",
+          module_id: "src",
+          commit_count: 5,
+          additions: 50,
+          deletions: 10,
+          total_churn: 60,
+          recent_30d_commits: 2,
+          recent_90d_commits: 5,
+          last_commit_at: "2026-01-02T00:00:00Z",
+          on_default_branch: true,
+        },
+      ],
+      module_hotspots: [
+        {
+          module_id: "src",
+          module_name: "src",
+          commit_count: 5,
+          file_count: 1,
+          additions: 50,
+          deletions: 10,
+          total_churn: 60,
+          recent_30d_commits: 2,
+          recent_90d_commits: 5,
+          last_commit_at: "2026-01-02T00:00:00Z",
+        },
+      ],
+      co_changes: [],
+      module_ownership: [],
+      single_owner_areas: [],
+      metadata: {
+        bulk_commit_file_limit: 30,
+        excluded_bulk_commits: 0,
+        min_co_change_support: 2,
+        min_owner_commits: 5,
+        single_owner_threshold: 0.8,
+        head_commit_date: "2026-01-02T00:00:00Z",
+        total_commits_analyzed: 5,
+      },
+    };
+    mockedApi.getCodeHealth.mockResolvedValue(healthPayload);
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Code Health/i }));
+    await waitFor(() => expect(mockedApi.getCodeHealth).toHaveBeenCalledWith("repo-1", expect.any(AbortSignal)));
+    await waitFor(() =>
+      expect(screen.getAllByText(/Churn & Recency Hotspots/i)).toHaveLength(1),
+    );
+    expect(screen.getAllByLabelText("Hotspots")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Co-Change Coupling")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Module Ownership and Single-Owner Areas")).toHaveLength(1);
   });
 });
