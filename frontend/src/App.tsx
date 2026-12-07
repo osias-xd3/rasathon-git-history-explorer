@@ -1,0 +1,563 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  BookOpen,
+  GitBranch,
+  History,
+  MessageSquare,
+  Network,
+  X,
+} from "lucide-react";
+import * as api from "./api/client";
+import { CommitInspector } from "./components/CommitInspector";
+import { CommitMetroGraph } from "./components/CommitMetroGraph";
+import { RepoIngestionBar } from "./components/RepoIngestionBar";
+import { SettingsPopover } from "./components/SettingsPopover";
+import type {
+  AuthorFacet,
+  BranchInfo,
+  CommitDetail,
+  CommitListFilters,
+  CommitSummary,
+  ExplanationResult,
+  ExplorerScope,
+  IngestionProgressEvent,
+  LLMSettingsResponse,
+  RepoSummary,
+  ResolvedCommitRange,
+  WorkspaceTab,
+} from "./types/explorer";
+
+const TABS: Array<{ id: WorkspaceTab; label: string; icon: typeof GitBranch }> = [
+  { id: "graph", label: "Graph", icon: GitBranch },
+  { id: "dependencies", label: "Dependency Map", icon: Network },
+  { id: "health", label: "Code Health", icon: Activity },
+  { id: "evolution", label: "Evolution", icon: History },
+  { id: "learning", label: "Learning Path", icon: BookOpen },
+];
+
+function formatScopeLabel(scope: ExplorerScope): string {
+  switch (scope.type) {
+    case "repo":
+      return "Repository-wide";
+    case "commit":
+      return `Commit ${scope.sha.slice(0, 7)}`;
+    case "range":
+      return `Range ${scope.start.slice(0, 7)}..${scope.end.slice(0, 7)}`;
+    case "file":
+      return `File ${scope.path}`;
+    case "module":
+      return `Module ${scope.moduleId}`;
+  }
+}
+
+export function App() {
+  const [repos, setRepos] = useState<RepoSummary[]>([]);
+  const [activeRepoId, setActiveRepoId] = useState<string | null>(null);
+  const [activeRepo, setActiveRepo] = useState<RepoSummary | null>(null);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("graph");
+  const [activeScope, setActiveScope] = useState<ExplorerScope>({ type: "repo" });
+  const [chatOpen, setChatOpen] = useState(false);
+
+  const [llmSettings, setLlmSettings] = useState<LLMSettingsResponse | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+
+  const [ingesting, setIngesting] = useState(false);
+  const [ingestionError, setIngestionError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<IngestionProgressEvent | null>(null);
+
+  const [commits, setCommits] = useState<CommitSummary[]>([]);
+  const [branches, setBranches] = useState<BranchInfo[]>([]);
+  const [authors, setAuthors] = useState<AuthorFacet[]>([]);
+  const [totalCommits, setTotalCommits] = useState(0);
+  const [filters, setFilters] = useState<CommitListFilters>({ limit: 100, offset: 0 });
+  const [commitsLoading, setCommitsLoading] = useState(false);
+
+  const [selectedCommit, setSelectedCommit] = useState<CommitDetail | null>(null);
+  const [commitLoading, setCommitLoading] = useState(false);
+  const [selectedRange, setSelectedRange] = useState<ResolvedCommitRange | null>(null);
+  const [rangeLoading, setRangeLoading] = useState(false);
+
+  const [explanation, setExplanation] = useState<ExplanationResult | null>(null);
+  const [explanationLoading, setExplanationLoading] = useState(false);
+  const [explanationError, setExplanationError] = useState<string | null>(null);
+
+  const sseCleanupRef = useRef<(() => void) | null>(null);
+
+  const refreshSettings = useCallback(async () => {
+    setSettingsLoading(true);
+    try {
+      const data = await api.getLLMSettings();
+      setLlmSettings(data);
+    } catch {
+      // Backend might be restarting; keep existing settings state
+    } finally {
+      setSettingsLoading(false);
+    }
+  }, []);
+
+  const refreshRepos = useCallback(async (): Promise<RepoSummary[]> => {
+    const items = await api.listRepos();
+    setRepos(items);
+    return items;
+  }, []);
+
+  const loadCommits = useCallback(
+    async (repoId: string, nextFilters: CommitListFilters) => {
+      setCommitsLoading(true);
+      try {
+        const res = await api.listCommits(repoId, nextFilters);
+        setCommits(res.items);
+        setBranches(res.branches);
+        setAuthors(res.authors);
+        setTotalCommits(res.total);
+      } catch {
+        setCommits([]);
+        setTotalCommits(0);
+      } finally {
+        setCommitsLoading(false);
+      }
+    },
+    [],
+  );
+
+  const selectRepo = useCallback(
+    async (repoId: string) => {
+      setActiveRepoId(repoId);
+      setActiveScope({ type: "repo" });
+      setSelectedCommit(null);
+      setSelectedRange(null);
+      setExplanation(null);
+      setExplanationError(null);
+      setIngestionError(null);
+      try {
+        const summary = await api.getRepo(repoId);
+        setActiveRepo(summary);
+        if (summary.status === "ready") {
+          await loadCommits(repoId, { limit: 100, offset: 0 });
+          setFilters({ limit: 100, offset: 0 });
+        } else {
+          setCommits([]);
+          setTotalCommits(0);
+        }
+      } catch (err) {
+        setIngestionError(err instanceof Error ? err.message : "Failed to load repository.");
+      }
+    },
+    [loadCommits],
+  );
+
+  useEffect(() => {
+    void refreshSettings();
+    void (async () => {
+      try {
+        const items = await refreshRepos();
+        const readyRepo = items.find((r) => r.status === "ready") ?? items[0];
+        if (readyRepo) {
+          await selectRepo(readyRepo.id);
+        }
+      } catch {
+        // Ignore initial load errors when backend is offline
+      }
+    })();
+
+    return () => {
+      sseCleanupRef.current?.();
+    };
+  }, [refreshRepos, refreshSettings, selectRepo]);
+
+  const handleIngest = async (url: string, allowOversized: boolean) => {
+    sseCleanupRef.current?.();
+    setIngesting(true);
+    setIngestionError(null);
+    setProgress(null);
+
+    try {
+      const { repo_id: repoId } = await api.createRepo(url, allowOversized);
+      setActiveRepoId(repoId);
+      setSelectedCommit(null);
+      setSelectedRange(null);
+      setExplanation(null);
+      setCommits([]);
+      setTotalCommits(0);
+
+      sseCleanupRef.current = api.subscribeRepoProgress(
+        repoId,
+        (event) => {
+          setProgress(event);
+          if (event.stage === "ready") {
+            setIngesting(false);
+            void (async () => {
+              await refreshRepos();
+              await selectRepo(repoId);
+            })();
+          } else if (event.stage === "error") {
+            setIngesting(false);
+            setIngestionError(event.detail);
+            void refreshRepos();
+          }
+        },
+        (err) => {
+          setIngesting(false);
+          setIngestionError(err.message);
+        },
+      );
+    } catch (err) {
+      setIngesting(false);
+      setIngestionError(err instanceof Error ? err.message : "Failed to start ingestion.");
+    }
+  };
+
+  const handleDeleteRepo = async (repoId: string) => {
+    sseCleanupRef.current?.();
+    await api.deleteRepo(repoId);
+    const remaining = await refreshRepos();
+    if (activeRepoId === repoId) {
+      const next = remaining.find((r) => r.status === "ready") ?? remaining[0] ?? null;
+      if (next) {
+        await selectRepo(next.id);
+      } else {
+        setActiveRepoId(null);
+        setActiveRepo(null);
+        setCommits([]);
+        setBranches([]);
+        setAuthors([]);
+        setTotalCommits(0);
+        setSelectedCommit(null);
+        setSelectedRange(null);
+        setExplanation(null);
+        setProgress(null);
+      }
+    }
+  };
+
+  const handleExplainCommit = useCallback(
+    async (sha: string, force = false) => {
+      if (!activeRepoId) return;
+      setExplanationLoading(true);
+      setExplanationError(null);
+      try {
+        const res = await api.explainCommit(activeRepoId, sha, force);
+        setExplanation(res);
+      } catch (err) {
+        setExplanationError(err instanceof Error ? err.message : "Failed to explain commit.");
+      } finally {
+        setExplanationLoading(false);
+      }
+    },
+    [activeRepoId],
+  );
+
+  const handleExplainRange = useCallback(
+    async (startSha: string, endSha: string, force = false) => {
+      if (!activeRepoId) return;
+      setExplanationLoading(true);
+      setExplanationError(null);
+      try {
+        const res = await api.explainRange(activeRepoId, startSha, endSha, force);
+        setExplanation(res);
+      } catch (err) {
+        setExplanationError(err instanceof Error ? err.message : "Failed to explain range.");
+      } finally {
+        setExplanationLoading(false);
+      }
+    },
+    [activeRepoId],
+  );
+
+  const jumpToCommit = useCallback(
+    async (sha: string) => {
+      if (!activeRepoId) return;
+      setActiveTab("graph");
+      setSelectedRange(null);
+      setExplanation(null);
+      setExplanationError(null);
+      setCommitLoading(true);
+      try {
+        const detail = await api.getCommitDetail(activeRepoId, sha);
+        setSelectedCommit(detail);
+        setActiveScope({
+          type: "commit",
+          sha: detail.sha,
+          label: `${detail.sha.slice(0, 7)} — ${detail.subject}`,
+        });
+        void handleExplainCommit(detail.sha, false);
+      } catch (err) {
+        setExplanationError(err instanceof Error ? err.message : "Failed to load commit.");
+      } finally {
+        setCommitLoading(false);
+      }
+    },
+    [activeRepoId, handleExplainCommit],
+  );
+
+  const handleSelectRange = useCallback(
+    async (startSha: string, endSha: string) => {
+      if (!activeRepoId) return;
+      setActiveTab("graph");
+      setSelectedCommit(null);
+      setExplanation(null);
+      setExplanationError(null);
+      setRangeLoading(true);
+      try {
+        const resolved = await api.resolveCommitRange(activeRepoId, startSha, endSha);
+        setSelectedRange(resolved);
+        setActiveScope({
+          type: "range",
+          start: resolved.start_sha,
+          end: resolved.end_sha,
+          label: `${resolved.start_sha.slice(0, 7)}..${resolved.end_sha.slice(0, 7)}`,
+        });
+        void handleExplainRange(resolved.start_sha, resolved.end_sha, false);
+      } catch (err) {
+        setExplanationError(err instanceof Error ? err.message : "Failed to resolve range.");
+      } finally {
+        setRangeLoading(false);
+      }
+    },
+    [activeRepoId, handleExplainRange],
+  );
+
+  const jumpToFile = useCallback(
+    (path: string) => {
+      setActiveTab("graph");
+      setActiveScope({ type: "file", path, label: path });
+      if (activeRepoId) {
+        const nextFilters: CommitListFilters = {
+          ...filters,
+          file_path: path,
+          offset: 0,
+        };
+        setFilters(nextFilters);
+        void loadCommits(activeRepoId, nextFilters);
+      }
+    },
+    [activeRepoId, filters, loadCommits],
+  );
+
+  const jumpToModule = useCallback((moduleId: string) => {
+    setActiveTab("dependencies");
+    setActiveScope({ type: "module", moduleId, label: moduleId });
+  }, []);
+
+  const handleFilterChange = (nextFilters: CommitListFilters) => {
+    setFilters(nextFilters);
+    if (activeRepoId) {
+      void loadCommits(activeRepoId, nextFilters);
+    }
+  };
+
+  const handlePageChange = (nextOffset: number) => {
+    const nextFilters = { ...filters, offset: nextOffset };
+    setFilters(nextFilters);
+    if (activeRepoId) {
+      void loadCommits(activeRepoId, nextFilters);
+    }
+  };
+
+  const handleAskChatbot = (scope: ExplorerScope) => {
+    setActiveScope(scope);
+    setChatOpen(true);
+  };
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+      {/* Top Workbench Header */}
+      <header className="flex items-center justify-between border-b border-slate-800 bg-slate-950 px-4 py-2.5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 ring-1 ring-sky-500/40">
+            <GitBranch className="h-4 w-4 text-sky-400" />
+          </div>
+          <div>
+            <h1 className="text-sm font-bold tracking-tight text-slate-100">
+              Git History Explorer
+            </h1>
+            <p className="text-[11px] text-slate-400">
+              Commit DAG · Dependency Map · Grounded Codebase Intelligence
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <SettingsPopover
+            settings={llmSettings}
+            loading={settingsLoading}
+            onSave={async (payload) => {
+              const updated = await api.updateLLMSettings(payload);
+              setLlmSettings(updated);
+            }}
+            onRefresh={refreshSettings}
+          />
+
+          <button
+            type="button"
+            onClick={() => setChatOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${
+              chatOpen
+                ? "border-sky-500 bg-sky-500/20 text-sky-200"
+                : "border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500"
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span>Ask Repo</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Ingestion & Repository Bar */}
+      <RepoIngestionBar
+        repos={repos}
+        activeRepo={activeRepo}
+        activeRepoId={activeRepoId}
+        progress={progress}
+        llmSettings={llmSettings}
+        submitting={ingesting}
+        error={ingestionError}
+        onIngest={handleIngest}
+        onSelectRepo={(id) => void selectRepo(id)}
+        onDeleteRepo={handleDeleteRepo}
+      />
+
+      {/* Primary Tab Navigation */}
+      <nav
+        aria-label="Workspace views"
+        className="flex items-center justify-between border-b border-slate-800 bg-slate-900/40 px-4"
+      >
+        <div className="flex items-center gap-1">
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
+                  isActive
+                    ? "border-sky-400 text-sky-300"
+                    : "border-transparent text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="hidden items-center gap-2 text-[11px] text-slate-400 md:flex">
+          <span>Active Scope:</span>
+          <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-slate-200 ring-1 ring-slate-800">
+            {formatScopeLabel(activeScope)}
+          </span>
+        </div>
+      </nav>
+
+      {/* Main Split-Pane Workspace */}
+      <main className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="min-w-0 flex-1 overflow-hidden">
+          {!activeRepoId ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+              <GitBranch className="h-10 w-10 text-slate-700" />
+              <h2 className="text-base font-semibold text-slate-200">
+                Analyze a public GitHub repository to begin
+              </h2>
+              <p className="max-w-md text-xs leading-relaxed text-slate-400">
+                Paste a public GitHub repository URL above or click one of the sample chips to
+                extract its multi-branch commit DAG, module dependencies, and grounded AI
+                explanations.
+              </p>
+            </div>
+          ) : activeTab === "graph" ? (
+            <CommitMetroGraph
+              commits={commits}
+              selectedSha={selectedCommit?.sha ?? null}
+              branches={branches}
+              authors={authors}
+              filters={filters}
+              total={totalCommits}
+              limit={filters.limit ?? 100}
+              offset={filters.offset ?? 0}
+              loading={commitsLoading}
+              onSelectCommit={(sha) => void jumpToCommit(sha)}
+              onSelectRange={(start, end) => void handleSelectRange(start, end)}
+              onFilterChange={handleFilterChange}
+              onPageChange={handlePageChange}
+            />
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+              <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-5 py-4">
+                <h2 className="text-sm font-semibold text-slate-200">
+                  {TABS.find((t) => t.id === activeTab)?.label} Workspace
+                </h2>
+                <p className="mt-1 max-w-md text-xs text-slate-400">
+                  Repository <code className="font-mono text-sky-300">{activeRepoId}</code> is ready.
+                  This view is wired to shared workspace state (
+                  <code className="font-mono text-slate-300">{formatScopeLabel(activeScope)}</code>)
+                  and will render interactive visualizations in the upcoming modules.
+                </p>
+                {activeTab === "dependencies" && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToModule("root")}
+                    className="mt-3 rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                  >
+                    Focus root module scope
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Inspector & Contextual Chat Drawer */}
+        <aside className="flex w-[400px] max-w-[44vw] shrink-0 flex-col border-l border-slate-800 bg-slate-900/40">
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <CommitInspector
+              commit={selectedCommit}
+              commitLoading={commitLoading}
+              range={selectedRange}
+              rangeLoading={rangeLoading}
+              explanation={explanation}
+              explanationLoading={explanationLoading}
+              explanationError={explanationError}
+              onSelectCommit={(sha) => void jumpToCommit(sha)}
+              onSelectRange={(start, end) => void handleSelectRange(start, end)}
+              onExplainCommit={(sha, force) => void handleExplainCommit(sha, force)}
+              onExplainRange={(start, end, force) => void handleExplainRange(start, end, force)}
+              onSelectFile={jumpToFile}
+              onAskChatbot={handleAskChatbot}
+            />
+          </div>
+
+          {chatOpen && (
+            <div className="border-t border-slate-800 bg-slate-950 p-3 text-xs">
+              <div className="mb-1.5 flex items-center justify-between">
+                <div className="flex items-center gap-1.5 font-semibold text-sky-300">
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Scoped Chatbot Drawer</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChatOpen(false)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                  aria-label="Close chatbot drawer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Scope:{" "}
+                <span className="font-mono text-slate-200">
+                  {formatScopeLabel(activeScope)}
+                </span>
+              </p>
+            </div>
+          )}
+        </aside>
+      </main>
+    </div>
+  );
+}
+
+export default App;

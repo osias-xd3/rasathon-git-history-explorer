@@ -1,0 +1,240 @@
+export type IngestionStage =
+  | "validating"
+  | "cloning"
+  | "extracting_git_history"
+  | "mapping_dependencies"
+  | "computing_insights"
+  | "indexing_search"
+  | "ready"
+  | "error";
+
+export interface IngestionProgressEvent {
+  repo_id: string;
+  stage: IngestionStage;
+  percent: number;
+  detail: string;
+  error_code: string | null;
+}
+
+export interface BranchInfo {
+  name: string;
+  head_sha: string;
+  is_default: boolean;
+}
+
+export interface RepoSummary {
+  id: string;
+  url: string;
+  owner: string;
+  name: string;
+  default_branch: string;
+  requested_branch: string | null;
+  bare_size_bytes: number;
+  status: string;
+  limits_applied: string[];
+  created_at: string;
+  stage: IngestionStage;
+  percent: number;
+  detail: string;
+  error_code: string | null;
+  updated_at: string;
+  commit_count: number;
+  branch_count: number;
+  branches: BranchInfo[];
+}
+
+export interface AuthorFacet {
+  author_name: string;
+  author_email: string;
+  commit_count: number;
+}
+
+export interface CommitSummary {
+  sha: string;
+  parents: string[];
+  author_name: string;
+  author_email: string;
+  author_date: string;
+  committer_date: string;
+  subject: string;
+  body?: string;
+  merged_branch_hint: string | null;
+  row_index: number | null;
+  lane_index: number | null;
+  color_index: number | null;
+  file_count: number;
+  branches: string[];
+}
+
+export interface CommitListFilters {
+  branch?: string;
+  author_email?: string;
+  date_from?: string;
+  date_to?: string;
+  file_path?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CommitListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: CommitSummary[];
+  branches: BranchInfo[];
+  authors: AuthorFacet[];
+}
+
+export interface ChangedFile {
+  path: string;
+  old_path: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface CommitDetail extends CommitSummary {
+  changed_files: ChangedFile[];
+}
+
+export interface ResolvedCommitRange {
+  mode: "linear" | "divergent";
+  start_sha: string;
+  end_sha: string;
+  merge_base: string | null;
+  ancestor: string | null;
+  descendant: string | null;
+  commits: CommitSummary[];
+  left_commits: CommitSummary[];
+  right_commits: CommitSummary[];
+  combined_files: ChangedFile[];
+}
+
+export type DependencyGranularity = "submodule" | "top_level";
+
+export interface ModuleInfo {
+  id: string;
+  granularity: DependencyGranularity;
+  name: string;
+  parsing_mode: string;
+  parser_engine: string;
+  file_count: number;
+}
+
+export interface ModuleFileInfo {
+  module_id: string;
+  granularity: DependencyGranularity;
+  path: string;
+  language: string;
+  parser_engine: string;
+  symbols: string[];
+}
+
+export interface ModuleDependencyEdge {
+  source_module: string;
+  target_module: string;
+  weight: number;
+  evidence: Array<Record<string, unknown>>;
+}
+
+export interface DependencyGraphResponse {
+  repo_id: string;
+  granularity: DependencyGranularity;
+  modules: ModuleInfo[];
+  module_files: ModuleFileInfo[];
+  dependencies: ModuleDependencyEdge[];
+}
+
+export type LLMProvider = "ollama" | "openai_compatible";
+
+export interface ProviderProfile {
+  name: string;
+  max_diff_chars: number;
+  num_ctx: number;
+  max_evidence: number;
+  max_concurrent: number;
+}
+
+export interface LLMSettingsResponse {
+  llm_provider: LLMProvider;
+  ollama_base_url: string;
+  llm_base_url: string | null;
+  llm_model: string;
+  has_api_key: boolean;
+  allow_oversized_repos: boolean;
+  max_repo_size_mb: number;
+  hard_max_repo_size_mb: number;
+  active_profile: ProviderProfile;
+  ollama_reachable: boolean;
+  models: string[];
+}
+
+export interface UpdateLLMSettingsRequest {
+  llm_provider?: LLMProvider;
+  ollama_base_url?: string;
+  llm_base_url?: string | null;
+  llm_model?: string;
+  llm_api_key?: string | null;
+  clear_api_key?: boolean;
+  allow_oversized_repos?: boolean;
+}
+
+export interface StatedWhyItem {
+  sha?: string;
+  quote: string;
+}
+
+export interface UnanalyzedPart {
+  path: string;
+  reason: string;
+}
+
+export interface ExplanationResult {
+  mode: "llm" | "template_fallback";
+  what_changed: string;
+  stated_why: string | null;
+  stated_why_items: StatedWhyItem[];
+  unanalyzed_parts: UnanalyzedPart[];
+  cited_files: string[];
+  cited_commits: string[];
+  cached: boolean;
+}
+
+export type WorkspaceTab =
+  | "graph"
+  | "dependencies"
+  | "health"
+  | "evolution"
+  | "learning";
+
+export type ExplorerScope =
+  | { type: "repo" }
+  | { type: "commit"; sha: string; label?: string }
+  | { type: "range"; start: string; end: string; label?: string }
+  | { type: "file"; path: string; label?: string }
+  | {
+      type: "module";
+      moduleId: string;
+      granularity?: DependencyGranularity;
+      label?: string;
+    };
+
+export interface ChatCitation {
+  type: "commit" | "file" | string;
+  ref: string;
+  label?: string;
+}
+
+export interface ChatHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatResponse {
+  mode: "fast_path" | "llm" | "retrieval_only";
+  answer: string;
+  citations: ChatCitation[];
+  evidence: Array<Record<string, unknown>>;
+  stripped_unverified: string[];
+}
