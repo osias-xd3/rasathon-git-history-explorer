@@ -70,13 +70,18 @@ export function RepoIngestionBar({
   const [allowOversizedLocal, setAllowOversizedLocal] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const effectiveOversized =
-    allowOversizedLocal || Boolean(llmSettings?.allow_oversized_repos);
+  const globalOversized = Boolean(llmSettings?.allow_oversized_repos);
+  const effectiveOversized = globalOversized || allowOversizedLocal;
   const maxDefaultMb = llmSettings?.max_repo_size_mb ?? 50;
   const maxHardMb = llmSettings?.hard_max_repo_size_mb ?? 250;
 
+  const matchingProgress =
+    progress && activeRepoId && progress.repo_id === activeRepoId ? progress : null;
+  const matchingRepo =
+    activeRepo && activeRepoId && activeRepo.id === activeRepoId ? activeRepo : null;
+
   const activeStage: IngestionStage | null =
-    progress?.stage ?? activeRepo?.stage ?? null;
+    matchingProgress?.stage ?? matchingRepo?.stage ?? null;
   const isIngesting =
     submitting ||
     (activeStage !== null && activeStage !== "ready" && activeStage !== "error");
@@ -101,13 +106,13 @@ export function RepoIngestionBar({
     }
   };
 
-  const limitsApplied = activeRepo?.limits_applied ?? [];
+  const limitsApplied = matchingRepo?.limits_applied ?? [];
   const activeError =
     error ||
-    (progress?.stage === "error"
-      ? `${progress.error_code ? `[${progress.error_code}] ` : ""}${progress.detail}`
-      : activeRepo?.stage === "error"
-        ? `${activeRepo.error_code ? `[${activeRepo.error_code}] ` : ""}${activeRepo.detail}`
+    (matchingProgress?.stage === "error"
+      ? `${matchingProgress.error_code ? `[${matchingProgress.error_code}] ` : ""}${matchingProgress.detail}`
+      : matchingRepo?.stage === "error"
+        ? `${matchingRepo.error_code ? `[${matchingRepo.error_code}] ` : ""}${matchingRepo.detail}`
         : null);
 
   return (
@@ -132,14 +137,29 @@ export function RepoIngestionBar({
             />
           </div>
 
-          <label className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-[11px] text-slate-300">
+          <label
+            title={
+              globalOversized
+                ? "Oversized repo override is globally enabled in Settings"
+                : "Allow ingesting a repository up to 250 MB for this request"
+            }
+            className={`flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-[11px] ${
+              globalOversized ? "cursor-not-allowed text-slate-400" : "cursor-pointer text-slate-300"
+            }`}
+          >
             <input
               type="checkbox"
               checked={effectiveOversized}
+              disabled={globalOversized}
               onChange={(e) => setAllowOversizedLocal(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-900 text-sky-500"
+              className="rounded border-slate-600 bg-slate-900 text-sky-500 disabled:opacity-60"
             />
-            <span>250 MB override</span>
+            <span>
+              250 MB override
+              {globalOversized && (
+                <span className="ml-1 text-sky-300">(Enabled in Settings)</span>
+              )}
+            </span>
           </label>
 
           <button
@@ -212,19 +232,19 @@ export function RepoIngestionBar({
       </div>
 
       {/* Live SSE progress stepper */}
-      {isIngesting && progress && (
+      {isIngesting && matchingProgress && (
         <div className="mt-2.5 rounded-lg border border-sky-500/30 bg-slate-950/90 p-2.5">
           <div className="mb-2 flex items-center justify-between text-xs">
             <div className="flex items-center gap-2 font-medium text-sky-200">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-              <span>{progress.detail}</span>
+              <span>{matchingProgress.detail}</span>
             </div>
-            <span className="font-mono text-[11px] text-sky-300">{progress.percent}%</span>
+            <span className="font-mono text-[11px] text-sky-300">{matchingProgress.percent}%</span>
           </div>
           <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
             <div
               className="h-full bg-sky-500 transition-all duration-300"
-              style={{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }}
+              style={{ width: `${Math.max(4, Math.min(100, matchingProgress.percent))}%` }}
             />
           </div>
           <div className="grid grid-cols-7 gap-1">
@@ -284,11 +304,11 @@ export function RepoIngestionBar({
             </span>
           </span>
 
-          {activeRepo && activeRepo.status === "ready" && (
+          {matchingRepo && matchingRepo.status === "ready" && (
             <span className="rounded bg-slate-800/80 px-2 py-0.5 font-mono text-slate-300">
-              {activeRepo.owner}/{activeRepo.name} · default{" "}
-              {activeRepo.default_branch || "HEAD"} · {formatBytesMb(activeRepo.bare_size_bytes)} ·{" "}
-              {activeRepo.commit_count} commits · {activeRepo.branch_count} branches
+              {matchingRepo.owner}/{matchingRepo.name} · default{" "}
+              {matchingRepo.default_branch || "HEAD"} · {formatBytesMb(matchingRepo.bare_size_bytes)} ·{" "}
+              {matchingRepo.commit_count} commits · {matchingRepo.branch_count} branches
             </span>
           )}
         </div>

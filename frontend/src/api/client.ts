@@ -66,8 +66,8 @@ export async function createRepo(
   });
 }
 
-export async function getRepo(repoId: string): Promise<RepoSummary> {
-  return requestJson<RepoSummary>(`/api/repos/${encodeURIComponent(repoId)}`);
+export async function getRepo(repoId: string, signal?: AbortSignal): Promise<RepoSummary> {
+  return requestJson<RepoSummary>(`/api/repos/${encodeURIComponent(repoId)}`, { signal });
 }
 
 export async function deleteRepo(
@@ -116,6 +116,7 @@ export function subscribeRepoProgress(
 export async function listCommits(
   repoId: string,
   filters: CommitListFilters = {},
+  signal?: AbortSignal,
 ): Promise<CommitListResponse> {
   const params = new URLSearchParams();
   if (filters.branch) params.set("branch", filters.branch);
@@ -131,15 +132,18 @@ export async function listCommits(
   const suffix = query ? `?${query}` : "";
   return requestJson<CommitListResponse>(
     `/api/repos/${encodeURIComponent(repoId)}/commits${suffix}`,
+    { signal },
   );
 }
 
 export async function getCommitDetail(
   repoId: string,
   sha: string,
+  signal?: AbortSignal,
 ): Promise<CommitDetail> {
   return requestJson<CommitDetail>(
     `/api/repos/${encodeURIComponent(repoId)}/commits/${encodeURIComponent(sha)}`,
+    { signal },
   );
 }
 
@@ -147,10 +151,12 @@ export async function resolveCommitRange(
   repoId: string,
   start: string,
   end: string,
+  signal?: AbortSignal,
 ): Promise<ResolvedCommitRange> {
   const params = new URLSearchParams({ start, end });
   return requestJson<ResolvedCommitRange>(
     `/api/repos/${encodeURIComponent(repoId)}/ranges/resolve?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -158,12 +164,14 @@ export async function explainCommit(
   repoId: string,
   sha: string,
   force = false,
+  signal?: AbortSignal,
 ): Promise<ExplanationResult> {
   return requestJson<ExplanationResult>(
     `/api/repos/${encodeURIComponent(repoId)}/commits/${encodeURIComponent(sha)}/explain`,
     {
       method: "POST",
       body: JSON.stringify({ force }),
+      signal,
     },
   );
 }
@@ -173,12 +181,14 @@ export async function explainRange(
   start: string,
   end: string,
   force = false,
+  signal?: AbortSignal,
 ): Promise<ExplanationResult> {
   return requestJson<ExplanationResult>(
     `/api/repos/${encodeURIComponent(repoId)}/ranges/explain`,
     {
       method: "POST",
       body: JSON.stringify({ start, end, force }),
+      signal,
     },
   );
 }

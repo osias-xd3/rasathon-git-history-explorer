@@ -36,6 +36,13 @@ const TABS: Array<{ id: WorkspaceTab; label: string; icon: typeof GitBranch }> =
   { id: "learning", label: "Learning Path", icon: BookOpen },
 ];
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 function formatScopeLabel(scope: ExplorerScope): string {
   switch (scope.type) {
     case "repo":
@@ -83,6 +90,33 @@ export function App() {
   const [explanationError, setExplanationError] = useState<string | null>(null);
 
   const sseCleanupRef = useRef<(() => void) | null>(null);
+  const activeRepoIdRef = useRef<string | null>(null);
+  const repoSwitchSeqRef = useRef(0);
+  const repoSwitchAbortRef = useRef<AbortController | null>(null);
+  const commitsSeqRef = useRef(0);
+  const commitsAbortRef = useRef<AbortController | null>(null);
+  const selectionSeqRef = useRef(0);
+  const selectionAbortRef = useRef<AbortController | null>(null);
+  const explanationSeqRef = useRef(0);
+  const explanationAbortRef = useRef<AbortController | null>(null);
+
+  const abortInFlightRepoWork = useCallback(() => {
+    repoSwitchSeqRef.current += 1;
+    repoSwitchAbortRef.current?.abort();
+    repoSwitchAbortRef.current = null;
+
+    commitsSeqRef.current += 1;
+    commitsAbortRef.current?.abort();
+    commitsAbortRef.current = null;
+
+    selectionSeqRef.current += 1;
+    selectionAbortRef.current?.abort();
+    selectionAbortRef.current = null;
+
+    explanationSeqRef.current += 1;
+    explanationAbortRef.current?.abort();
+    explanationAbortRef.current = null;
+  }, []);
 
   const refreshSettings = useCallback(async () => {
     setSettingsLoading(true);
@@ -104,18 +138,33 @@ export function App() {
 
   const loadCommits = useCallback(
     async (repoId: string, nextFilters: CommitListFilters) => {
+      commitsSeqRef.current += 1;
+      const reqId = commitsSeqRef.current;
+      commitsAbortRef.current?.abort();
+      const controller = new AbortController();
+      commitsAbortRef.current = controller;
+
       setCommitsLoading(true);
       try {
-        const res = await api.listCommits(repoId, nextFilters);
+        const res = await api.listCommits(repoId, nextFilters, controller.signal);
+        if (commitsSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setCommits(res.items);
         setBranches(res.branches);
         setAuthors(res.authors);
         setTotalCommits(res.total);
-      } catch {
+      } catch (err) {
+        if (isAbortError(err)) return;
+        if (commitsSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setCommits([]);
         setTotalCommits(0);
       } finally {
-        setCommitsLoading(false);
+        if (commitsSeqRef.current === reqId) {
+          setCommitsLoading(false);
+        }
       }
     },
     [],
@@ -123,28 +172,52 @@ export function App() {
 
   const selectRepo = useCallback(
     async (repoId: string) => {
+      sseCleanupRef.current?.();
+      sseCleanupRef.current = null;
+      abortInFlightRepoWork();
+      const reqId = repoSwitchSeqRef.current;
+      const controller = new AbortController();
+      repoSwitchAbortRef.current = controller;
+
+      activeRepoIdRef.current = repoId;
       setActiveRepoId(repoId);
+      setActiveRepo(null);
+      setIngesting(false);
+      setProgress(null);
       setActiveScope({ type: "repo" });
       setSelectedCommit(null);
       setSelectedRange(null);
+      setCommitLoading(false);
+      setRangeLoading(false);
       setExplanation(null);
+      setExplanationLoading(false);
       setExplanationError(null);
       setIngestionError(null);
+      setCommits([]);
+      setBranches([]);
+      setAuthors([]);
+      setTotalCommits(0);
+
       try {
-        const summary = await api.getRepo(repoId);
+        const summary = await api.getRepo(repoId, controller.signal);
+        if (repoSwitchSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setActiveRepo(summary);
         if (summary.status === "ready") {
-          await loadCommits(repoId, { limit: 100, offset: 0 });
-          setFilters({ limit: 100, offset: 0 });
-        } else {
-          setCommits([]);
-          setTotalCommits(0);
+          const initialFilters: CommitListFilters = { limit: 100, offset: 0 };
+          setFilters(initialFilters);
+          await loadCommits(repoId, initialFilters);
         }
       } catch (err) {
+        if (isAbortError(err)) return;
+        if (repoSwitchSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setIngestionError(err instanceof Error ? err.message : "Failed to load repository.");
       }
     },
-    [loadCommits],
+    [abortInFlightRepoWork, loadCommits],
   );
 
   useEffect(() => {
@@ -153,7 +226,7 @@ export function App() {
       try {
         const items = await refreshRepos();
         const readyRepo = items.find((r) => r.status === "ready") ?? items[0];
-        if (readyRepo) {
+        if (readyRepo && activeRepoIdRef.current === null) {
           await selectRepo(readyRepo.id);
         }
       } catch {
@@ -163,33 +236,47 @@ export function App() {
 
     return () => {
       sseCleanupRef.current?.();
+      abortInFlightRepoWork();
     };
-  }, [refreshRepos, refreshSettings, selectRepo]);
+  }, [abortInFlightRepoWork, refreshRepos, refreshSettings, selectRepo]);
 
   const handleIngest = async (url: string, allowOversized: boolean) => {
     sseCleanupRef.current?.();
+    sseCleanupRef.current = null;
+    abortInFlightRepoWork();
     setIngesting(true);
     setIngestionError(null);
     setProgress(null);
+    setActiveRepo(null);
+    setActiveScope({ type: "repo" });
+    setSelectedCommit(null);
+    setSelectedRange(null);
+    setExplanation(null);
+    setExplanationError(null);
+    setCommits([]);
+    setBranches([]);
+    setAuthors([]);
+    setTotalCommits(0);
 
     try {
       const { repo_id: repoId } = await api.createRepo(url, allowOversized);
+      activeRepoIdRef.current = repoId;
       setActiveRepoId(repoId);
-      setSelectedCommit(null);
-      setSelectedRange(null);
-      setExplanation(null);
-      setCommits([]);
-      setTotalCommits(0);
 
       sseCleanupRef.current = api.subscribeRepoProgress(
         repoId,
         (event) => {
+          if (activeRepoIdRef.current !== repoId) {
+            return;
+          }
           setProgress(event);
           if (event.stage === "ready") {
             setIngesting(false);
             void (async () => {
               await refreshRepos();
-              await selectRepo(repoId);
+              if (activeRepoIdRef.current === repoId) {
+                await selectRepo(repoId);
+              }
             })();
           } else if (event.stage === "error") {
             setIngesting(false);
@@ -198,6 +285,9 @@ export function App() {
           }
         },
         (err) => {
+          if (activeRepoIdRef.current !== repoId) {
+            return;
+          }
           setIngesting(false);
           setIngestionError(err.message);
         },
@@ -209,16 +299,23 @@ export function App() {
   };
 
   const handleDeleteRepo = async (repoId: string) => {
-    sseCleanupRef.current?.();
+    if (activeRepoIdRef.current === repoId) {
+      sseCleanupRef.current?.();
+      sseCleanupRef.current = null;
+      abortInFlightRepoWork();
+      setIngesting(false);
+    }
     await api.deleteRepo(repoId);
     const remaining = await refreshRepos();
-    if (activeRepoId === repoId) {
+    if (activeRepoIdRef.current === repoId) {
       const next = remaining.find((r) => r.status === "ready") ?? remaining[0] ?? null;
       if (next) {
         await selectRepo(next.id);
       } else {
+        activeRepoIdRef.current = null;
         setActiveRepoId(null);
         setActiveRepo(null);
+        setActiveScope({ type: "repo" });
         setCommits([]);
         setBranches([]);
         setAuthors([]);
@@ -226,55 +323,106 @@ export function App() {
         setSelectedCommit(null);
         setSelectedRange(null);
         setExplanation(null);
+        setExplanationError(null);
         setProgress(null);
+        setIngestionError(null);
       }
     }
   };
 
   const handleExplainCommit = useCallback(
     async (sha: string, force = false) => {
-      if (!activeRepoId) return;
+      const repoId = activeRepoIdRef.current;
+      if (!repoId) return;
+      explanationSeqRef.current += 1;
+      const reqId = explanationSeqRef.current;
+      explanationAbortRef.current?.abort();
+      const controller = new AbortController();
+      explanationAbortRef.current = controller;
+
       setExplanationLoading(true);
       setExplanationError(null);
       try {
-        const res = await api.explainCommit(activeRepoId, sha, force);
+        const res = await api.explainCommit(repoId, sha, force, controller.signal);
+        if (explanationSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setExplanation(res);
       } catch (err) {
+        if (isAbortError(err)) return;
+        if (explanationSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setExplanationError(err instanceof Error ? err.message : "Failed to explain commit.");
       } finally {
-        setExplanationLoading(false);
+        if (explanationSeqRef.current === reqId) {
+          setExplanationLoading(false);
+        }
       }
     },
-    [activeRepoId],
+    [],
   );
 
   const handleExplainRange = useCallback(
     async (startSha: string, endSha: string, force = false) => {
-      if (!activeRepoId) return;
+      const repoId = activeRepoIdRef.current;
+      if (!repoId) return;
+      explanationSeqRef.current += 1;
+      const reqId = explanationSeqRef.current;
+      explanationAbortRef.current?.abort();
+      const controller = new AbortController();
+      explanationAbortRef.current = controller;
+
       setExplanationLoading(true);
       setExplanationError(null);
       try {
-        const res = await api.explainRange(activeRepoId, startSha, endSha, force);
+        const res = await api.explainRange(repoId, startSha, endSha, force, controller.signal);
+        if (explanationSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setExplanation(res);
       } catch (err) {
+        if (isAbortError(err)) return;
+        if (explanationSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setExplanationError(err instanceof Error ? err.message : "Failed to explain range.");
       } finally {
-        setExplanationLoading(false);
+        if (explanationSeqRef.current === reqId) {
+          setExplanationLoading(false);
+        }
       }
     },
-    [activeRepoId],
+    [],
   );
 
   const jumpToCommit = useCallback(
     async (sha: string) => {
-      if (!activeRepoId) return;
+      const repoId = activeRepoIdRef.current;
+      if (!repoId) return;
+      selectionSeqRef.current += 1;
+      const reqId = selectionSeqRef.current;
+      selectionAbortRef.current?.abort();
+      const controller = new AbortController();
+      selectionAbortRef.current = controller;
+
+      // Cancel any previous commit/range explanation immediately
+      explanationSeqRef.current += 1;
+      explanationAbortRef.current?.abort();
+      explanationAbortRef.current = null;
+      setExplanationLoading(false);
+
       setActiveTab("graph");
       setSelectedRange(null);
+      setRangeLoading(false);
       setExplanation(null);
       setExplanationError(null);
       setCommitLoading(true);
       try {
-        const detail = await api.getCommitDetail(activeRepoId, sha);
+        const detail = await api.getCommitDetail(repoId, sha, controller.signal);
+        if (selectionSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setSelectedCommit(detail);
         setActiveScope({
           type: "commit",
@@ -283,24 +431,52 @@ export function App() {
         });
         void handleExplainCommit(detail.sha, false);
       } catch (err) {
+        if (isAbortError(err)) return;
+        if (selectionSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setExplanationError(err instanceof Error ? err.message : "Failed to load commit.");
       } finally {
-        setCommitLoading(false);
+        if (selectionSeqRef.current === reqId) {
+          setCommitLoading(false);
+        }
       }
     },
-    [activeRepoId, handleExplainCommit],
+    [handleExplainCommit],
   );
 
   const handleSelectRange = useCallback(
     async (startSha: string, endSha: string) => {
-      if (!activeRepoId) return;
+      const repoId = activeRepoIdRef.current;
+      if (!repoId) return;
+      selectionSeqRef.current += 1;
+      const reqId = selectionSeqRef.current;
+      selectionAbortRef.current?.abort();
+      const controller = new AbortController();
+      selectionAbortRef.current = controller;
+
+      // Cancel any previous commit/range explanation immediately
+      explanationSeqRef.current += 1;
+      explanationAbortRef.current?.abort();
+      explanationAbortRef.current = null;
+      setExplanationLoading(false);
+
       setActiveTab("graph");
       setSelectedCommit(null);
+      setCommitLoading(false);
       setExplanation(null);
       setExplanationError(null);
       setRangeLoading(true);
       try {
-        const resolved = await api.resolveCommitRange(activeRepoId, startSha, endSha);
+        const resolved = await api.resolveCommitRange(
+          repoId,
+          startSha,
+          endSha,
+          controller.signal,
+        );
+        if (selectionSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setSelectedRange(resolved);
         setActiveScope({
           type: "range",
@@ -310,12 +486,18 @@ export function App() {
         });
         void handleExplainRange(resolved.start_sha, resolved.end_sha, false);
       } catch (err) {
+        if (isAbortError(err)) return;
+        if (selectionSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
+          return;
+        }
         setExplanationError(err instanceof Error ? err.message : "Failed to resolve range.");
       } finally {
-        setRangeLoading(false);
+        if (selectionSeqRef.current === reqId) {
+          setRangeLoading(false);
+        }
       }
     },
-    [activeRepoId, handleExplainRange],
+    [handleExplainRange],
   );
 
   const jumpToFile = useCallback(
@@ -470,6 +652,7 @@ export function App() {
             </div>
           ) : activeTab === "graph" ? (
             <CommitMetroGraph
+              key={activeRepoId ?? "none"}
               commits={commits}
               selectedSha={selectedCommit?.sha ?? null}
               branches={branches}
@@ -514,6 +697,7 @@ export function App() {
         <aside className="flex w-[400px] max-w-[44vw] shrink-0 flex-col border-l border-slate-800 bg-slate-900/40">
           <div className="min-h-0 flex-1 overflow-hidden">
             <CommitInspector
+              key={activeRepoId ?? "none"}
               commit={selectedCommit}
               commitLoading={commitLoading}
               range={selectedRange}
