@@ -122,6 +122,7 @@ export function App() {
   const explanationAbortRef = useRef<AbortController | null>(null);
   const dependenciesSeqRef = useRef(0);
   const dependenciesAbortRef = useRef<AbortController | null>(null);
+  const lastDepRequestKeyRef = useRef<string | null>(null);
   const moduleExplanationSeqRef = useRef(0);
   const moduleExplanationAbortRef = useRef<AbortController | null>(null);
 
@@ -225,6 +226,7 @@ export function App() {
       setExplanation(null);
       setExplanationLoading(false);
       setExplanationError(null);
+      lastDepRequestKeyRef.current = null;
       setDependencyGraph(null);
       setDependencyLoading(false);
       setDependencyError(null);
@@ -336,6 +338,7 @@ export function App() {
       setExplanation(null);
       setExplanationLoading(false);
       setExplanationError(null);
+      lastDepRequestKeyRef.current = null;
       setDependencyGraph(null);
       setDependencyLoading(false);
       setDependencyError(null);
@@ -413,6 +416,7 @@ export function App() {
         setSelectedRange(null);
         setExplanation(null);
         setExplanationError(null);
+        lastDepRequestKeyRef.current = null;
         setDependencyGraph(null);
         setDependencyLoading(false);
         setDependencyError(null);
@@ -544,30 +548,39 @@ export function App() {
     (nextGranularity: DependencyGranularity) => {
       setDependencyGranularity(nextGranularity);
       setSelectedModuleId(null);
+      setDependencyError(null);
       moduleExplanationSeqRef.current += 1;
       moduleExplanationAbortRef.current?.abort();
       moduleExplanationAbortRef.current = null;
       setModuleExplanation(null);
       setModuleExplanationLoading(false);
       setModuleExplanationError(null);
-      if (activeRepoIdRef.current && activeRepo?.status === "ready") {
-        void loadDependencies(activeRepoIdRef.current, nextGranularity);
-      }
     },
-    [activeRepo?.status, loadDependencies],
+    [],
   );
 
   useEffect(() => {
     if (
-      activeTab === "dependencies" &&
-      activeRepoId &&
-      activeRepo?.status === "ready" &&
-      (dependencyGraph === null ||
-        dependencyGraph.repo_id !== activeRepoId ||
-        dependencyGraph.granularity !== dependencyGranularity)
+      activeTab !== "dependencies" ||
+      !activeRepoId ||
+      activeRepo?.status !== "ready"
     ) {
-      void loadDependencies(activeRepoId, dependencyGranularity);
+      return;
     }
+    const requestKey = `${activeRepoId}:${dependencyGranularity}`;
+    if (lastDepRequestKeyRef.current === requestKey) {
+      return;
+    }
+    if (
+      dependencyGraph !== null &&
+      dependencyGraph.repo_id === activeRepoId &&
+      dependencyGraph.granularity === dependencyGranularity
+    ) {
+      lastDepRequestKeyRef.current = requestKey;
+      return;
+    }
+    lastDepRequestKeyRef.current = requestKey;
+    void loadDependencies(activeRepoId, dependencyGranularity);
   }, [
     activeRepo?.status,
     activeRepoId,
@@ -952,6 +965,7 @@ export function App() {
               onSelectFile={jumpToFile}
               onRetry={() => {
                 if (activeRepoId) {
+                  lastDepRequestKeyRef.current = `${activeRepoId}:${dependencyGranularity}`;
                   void loadDependencies(activeRepoId, dependencyGranularity);
                 }
               }}

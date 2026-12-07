@@ -152,6 +152,8 @@ function computeLayout(
     return {
       id: mod.id,
       type: "moduleNode",
+      initialWidth: NODE_WIDTH,
+      initialHeight: NODE_HEIGHT,
       position: {
         x: (pos?.x ?? 0) - NODE_WIDTH / 2,
         y: (pos?.y ?? 0) - NODE_HEIGHT / 2,

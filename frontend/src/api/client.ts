@@ -244,7 +244,7 @@ export async function updateLLMSettings(
   });
 }
 
-function serializeScopeForApi(scope: ExplorerScope): Record<string, unknown> {
+export function serializeScopeForApi(scope: ExplorerScope): Record<string, unknown> {
   switch (scope.type) {
     case "repo":
       return { type: "repo" };

@@ -4,6 +4,8 @@ import * as api from "../../api/client";
 import type {
   CommitDetail,
   CommitListResponse,
+  DependencyGranularity,
+  DependencyGraphResponse,
   ExplanationResult,
   IngestionProgressEvent,
   LLMSettingsResponse,
@@ -23,6 +25,9 @@ vi.mock("../../api/client", async () => {
     resolveCommitRange: vi.fn(),
     explainCommit: vi.fn(),
     explainRange: vi.fn(),
+    getDependencies: vi.fn(),
+    explainModule: vi.fn(),
+    streamChat: vi.fn(),
     getLLMSettings: vi.fn(),
     updateLLMSettings: vi.fn(),
   };
@@ -139,6 +144,45 @@ function makeCommitDetail(sha: string, subject: string): CommitDetail {
     changed_files: [
       { path: "src/app.ts", old_path: null, status: "M", additions: 5, deletions: 1 },
     ],
+  };
+}
+
+function makeDependencies(
+  repoId: string,
+  granularity: DependencyGranularity,
+): DependencyGraphResponse {
+  return {
+    repo_id: repoId,
+    granularity,
+    modules: [
+      {
+        id: `${repoId}-mod-a`,
+        granularity,
+        name: `${repoId}-mod-a`,
+        parsing_mode: "ast",
+        parser_engine: "tree-sitter-typescript",
+        file_count: 1,
+      },
+      {
+        id: `${repoId}-mod-b`,
+        granularity,
+        name: `${repoId}-mod-b`,
+        parsing_mode: "ast",
+        parser_engine: "tree-sitter-typescript",
+        file_count: 1,
+      },
+    ],
+    module_files: [
+      {
+        module_id: `${repoId}-mod-a`,
+        granularity,
+        path: "src/a.ts",
+        language: "typescript",
+        parser_engine: "tree-sitter-typescript",
+        symbols: ["fnA"],
+      },
+    ],
+    dependencies: [],
   };
 }
 
@@ -351,5 +395,205 @@ describe("App workspace state safety", () => {
     expect(mockedApi.subscribeRepoProgress).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/recent repositories/i)).toHaveValue("repo-2");
     expect(screen.getByText("bbb second commit")).toBeInTheDocument();
+  });
+
+  test("fetches dependencies once per granularity toggle and does not auto-retry on error", async () => {
+    const repo = makeRepo("repo-1", "alpha", "ready");
+    mockedApi.listRepos.mockResolvedValue([repo]);
+    mockedApi.getRepo.mockResolvedValue(repo);
+    mockedApi.listCommits.mockResolvedValue(makeCommits("aaa"));
+
+    const signals: Array<AbortSignal | undefined> = [];
+    mockedApi.getDependencies.mockImplementation(
+      async (repoId, granularity = "submodule", signal) => {
+        signals.push(signal);
+        return makeDependencies(repoId, granularity);
+      },
+    );
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /dependency map/i }));
+    await waitFor(() => expect(screen.getByText("repo-1-mod-a")).toBeInTheDocument());
+    expect(mockedApi.getDependencies).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getDependencies).toHaveBeenLastCalledWith(
+      "repo-1",
+      "submodule",
+      expect.anything(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /top-level/i }));
+    await waitFor(() => expect(mockedApi.getDependencies).toHaveBeenCalledTimes(2));
+    expect(mockedApi.getDependencies).toHaveBeenLastCalledWith(
+      "repo-1",
+      "top_level",
+      expect.anything(),
+    );
+    expect(signals[1]?.aborted).toBe(false);
+
+    mockedApi.getDependencies.mockRejectedValueOnce(new Error("Dependency query failed"));
+    fireEvent.click(screen.getByRole("button", { name: /submodule/i }));
+    expect(await screen.findByText(/Dependency query failed/i)).toBeInTheDocument();
+    expect(mockedApi.getDependencies).toHaveBeenCalledTimes(3);
+
+    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+    await waitFor(() => expect(screen.getByText("repo-1-mod-a")).toBeInTheDocument());
+    expect(mockedApi.getDependencies).toHaveBeenCalledTimes(4);
+  });
+
+  test("ignores stale explainModule resolutions across module and repo switches", async () => {
+    const repo1 = makeRepo("repo-1", "alpha", "ready");
+    const repo2 = makeRepo("repo-2", "beta", "ready");
+    mockedApi.listRepos.mockResolvedValue([repo1, repo2]);
+    mockedApi.getRepo.mockImplementation(async (id) => (id === "repo-1" ? repo1 : repo2));
+    mockedApi.listCommits.mockImplementation(async (id) =>
+      id === "repo-1" ? makeCommits("aaa") : makeCommits("bbb"),
+    );
+    mockedApi.getDependencies.mockImplementation(async (id, gran = "submodule") =>
+      makeDependencies(id, gran),
+    );
+
+    let resolveModA!: (val: ExplanationResult) => void;
+    let resolveModB!: (val: ExplanationResult) => void;
+    mockedApi.explainModule.mockImplementation((_repoId, modId) => {
+      if (modId === "repo-1-mod-a") {
+        return new Promise((res) => {
+          resolveModA = res;
+        });
+      }
+      return new Promise((res) => {
+        resolveModB = res;
+      });
+    });
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /dependency map/i }));
+    await waitFor(() => expect(screen.getByText("repo-1-mod-a")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("repo-1-mod-a"));
+    await waitFor(() =>
+      expect(mockedApi.explainModule).toHaveBeenCalledWith(
+        "repo-1",
+        "repo-1-mod-a",
+        "submodule",
+        false,
+        expect.anything(),
+      ),
+    );
+
+    fireEvent.click(screen.getByText("repo-1-mod-b"));
+    await waitFor(() =>
+      expect(mockedApi.explainModule).toHaveBeenCalledWith(
+        "repo-1",
+        "repo-1-mod-b",
+        "submodule",
+        false,
+        expect.anything(),
+      ),
+    );
+
+    act(() => {
+      resolveModB({
+        mode: "llm",
+        what_changed: "Fresh module B summary",
+        stated_why: null,
+        stated_why_items: [],
+        unanalyzed_parts: [],
+        cited_files: [],
+        cited_commits: [],
+        cached: false,
+      });
+    });
+    expect(await screen.findByText("Fresh module B summary")).toBeInTheDocument();
+
+    act(() => {
+      resolveModA({
+        mode: "llm",
+        what_changed: "Stale module A summary",
+        stated_why: null,
+        stated_why_items: [],
+        unanalyzed_parts: [],
+        cited_files: [],
+        cited_commits: [],
+        cached: false,
+      });
+    });
+    expect(screen.getByText("Fresh module B summary")).toBeInTheDocument();
+    expect(screen.queryByText("Stale module A summary")).not.toBeInTheDocument();
+
+    // Switch repos while explainModule is pending -> resets inspector & ignores late resolution
+    let resolveSlowRepo1!: (val: ExplanationResult) => void;
+    mockedApi.explainModule.mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveSlowRepo1 = res;
+        }),
+    );
+    fireEvent.click(screen.getByText("repo-1-mod-a"));
+    await waitFor(() => expect(mockedApi.explainModule).toHaveBeenCalledTimes(3));
+
+    fireEvent.change(screen.getByLabelText(/recent repositories/i), {
+      target: { value: "repo-2" },
+    });
+    await waitFor(() => expect(screen.getByText("repo-2-mod-a")).toBeInTheDocument());
+
+    act(() => {
+      resolveSlowRepo1({
+        mode: "llm",
+        what_changed: "Cross-repo stale module summary",
+        stated_why: null,
+        stated_why_items: [],
+        unanalyzed_parts: [],
+        cited_files: [],
+        cited_commits: [],
+        cached: false,
+      });
+    });
+    expect(screen.queryByText("Cross-repo stale module summary")).not.toBeInTheDocument();
+  });
+
+  test("aborts active chat stream and resets chat messages when switching repositories", async () => {
+    const repo1 = makeRepo("repo-1", "alpha", "ready");
+    const repo2 = makeRepo("repo-2", "beta", "ready");
+    mockedApi.listRepos.mockResolvedValue([repo1, repo2]);
+    mockedApi.getRepo.mockImplementation(async (id) => (id === "repo-1" ? repo1 : repo2));
+    mockedApi.listCommits.mockImplementation(async (id) =>
+      id === "repo-1" ? makeCommits("aaa") : makeCommits("bbb"),
+    );
+
+    let capturedSignal: AbortSignal | undefined;
+    mockedApi.streamChat.mockImplementation(
+      (_repoId, _q, _scope, _hist, handlers, signal) => {
+        capturedSignal = signal;
+        handlers?.onMeta?.({ type: "meta", mode: "llm", evidence: [] });
+        handlers?.onToken?.("Repo1 answer in progress");
+        return new Promise<void>(() => {
+          // keep open until aborted
+        });
+      },
+    );
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /ask repo/i }));
+    const input = screen.getByPlaceholderText(/ask a question/i);
+    fireEvent.change(input, { target: { value: "What changed in repo 1?" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(mockedApi.streamChat).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(/Repo1 answer in progress/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/recent repositories/i), {
+      target: { value: "repo-2" },
+    });
+    await waitFor(() => expect(screen.getByText("bbb second commit")).toBeInTheDocument());
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(screen.queryByText("What changed in repo 1?")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Repo1 answer in progress/)).not.toBeInTheDocument();
   });
 });
