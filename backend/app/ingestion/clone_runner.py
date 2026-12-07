@@ -339,6 +339,8 @@ def read_head_tree_and_blobs(
     writer.start()
 
     sha_to_bytes: dict[str, bytes] = {}
+    completed = False
+    stderr_bytes = b""
     try:
         for sha in unique_shas:
             header_line = proc.stdout.readline()
@@ -350,7 +352,15 @@ def read_head_tree_and_blobs(
             parts = header.split(" ")
             if len(parts) != 3:
                 raise IngestionError("clone_failed", f"Malformed cat-file header: {header!r}")
-            size = int(parts[2])
+            try:
+                size = int(parts[2])
+            except ValueError as exc:
+                raise IngestionError(
+                    "clone_failed",
+                    f"Malformed cat-file size in header: {header!r}",
+                ) from exc
+            if size < 0:
+                raise IngestionError("clone_failed", f"Negative cat-file size in header: {header!r}")
             if size <= max_blob_bytes:
                 sha_to_bytes[sha] = _read_exact(proc.stdout, size)
             else:
@@ -358,10 +368,21 @@ def read_head_tree_and_blobs(
             trailing = proc.stdout.read(1)
             if trailing != b"\n":
                 raise IngestionError("clone_failed", "Missing newline after cat-file blob payload.")
+        completed = True
     finally:
-        writer.join(timeout=5.0)
-        stderr_bytes = proc.stderr.read()
-        proc.wait()
+        if completed:
+            writer.join(timeout=5.0)
+            stderr_bytes = proc.stderr.read()
+            proc.wait()
+        else:
+            with suppress(OSError):
+                proc.kill()
+            with suppress(OSError):
+                proc.stdout.close()
+            with suppress(OSError):
+                proc.stderr.close()
+            proc.wait()
+            writer.join(timeout=5.0)
 
     if writer_error:
         raise IngestionError("clone_failed", f"Failed writing to git cat-file: {writer_error[0]}")

@@ -231,3 +231,64 @@ async def test_read_head_tree_duplicate_sha_blobs(tmp_path: Path):
     assert all_paths == {"pkg_a/__init__.py", "pkg_b/__init__.py"}
     assert blobs["pkg_a/__init__.py"] == b"__all__ = []\n"
     assert blobs["pkg_b/__init__.py"] == b"__all__ = []\n"
+
+
+@pytest.mark.asyncio
+async def test_credential_prompt_guard_env_and_stdin(tmp_path: Path, monkeypatch):
+    src = tmp_path / "cred_guard_src"
+    _init_repo_with_files(src, {"README.md": b"hi\n"})
+
+    captured_calls: list[dict] = []
+    real_create_subprocess_exec = asyncio.create_subprocess_exec
+
+    async def spy_create_subprocess_exec(*args, **kwargs):
+        captured_calls.append({"args": args, "env": kwargs.get("env"), "stdin": kwargs.get("stdin")})
+        return await real_create_subprocess_exec(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy_create_subprocess_exec)
+
+    await preflight_ls_remote(f"file://{src}")
+    bare_dest = tmp_path / "cred_guard.git"
+    await bare_clone_with_watchdog(f"file://{src}", bare_dest, max_size_mb=5)
+
+    assert len(captured_calls) == 2
+    for call in captured_calls:
+        assert call["stdin"] == asyncio.subprocess.DEVNULL
+        env = call["env"]
+        assert env is not None
+        assert env["GIT_TERMINAL_PROMPT"] == "0"
+        assert env["GCM_INTERACTIVE"] == "never"
+        assert env["GIT_ASKPASS"] == ""
+
+
+@pytest.mark.asyncio
+async def test_read_head_tree_terminates_cleanly_on_malformed_cat_file_output(
+    tmp_path: Path, monkeypatch
+):
+    src = tmp_path / "err_repo"
+    _init_repo_with_files(src, {"a.txt": b"hello\n"})
+    bare_dest = tmp_path / "err.git"
+    await bare_clone_with_watchdog(f"file://{src}", bare_dest, max_size_mb=5)
+
+    real_popen = subprocess.Popen
+
+    def fake_popen(cmd, *args, **kwargs):
+        if "cat-file" in cmd:
+            script = (
+                "import sys, time; "
+                "sys.stdout.write('deadbeef blob notanint\\n'); "
+                "sys.stdout.flush(); "
+                "time.sleep(10)"
+            )
+            return real_popen([sys.executable, "-c", script], *args, **kwargs)
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    started = time.monotonic()
+    with pytest.raises(IngestionError) as exc:
+        read_head_tree_and_blobs(bare_dest)
+    elapsed = time.monotonic() - started
+
+    assert exc.value.code == "clone_failed"
+    assert elapsed < 2.0
