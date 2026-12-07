@@ -358,3 +358,60 @@ def test_insights_evolution_and_learning_path_endpoints(tmp_path: Path):
                 "SELECT granularity, order_mode, step_index, module_id, rationale FROM learning_path ORDER BY granularity, order_mode, step_index"
             ).fetchall()
         assert [tuple(r) for r in lp_after] == [tuple(r) for r in lp_before]
+
+
+def test_module_evolution_excludes_child_submodules_from_parent(tmp_path: Path):
+    db = RepoDatabase(tmp_path / "parent_child_mod.db")
+    db.init_schema()
+
+    with db.connect() as conn:
+        conn.executemany(
+            "INSERT INTO modules (id, granularity, name, parsing_mode, parser_engine, file_count) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("src", "submodule", "src", "ast", "tree-sitter", 1),
+                ("src/app", "submodule", "app", "ast", "tree-sitter", 1),
+                ("src/core", "submodule", "core", "ast", "tree-sitter", 1),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO module_files (module_id, granularity, path, language, parser_engine, symbols_json) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("src", "submodule", "src/index.ts", "typescript", "tree-sitter", "[]"),
+                ("src/app", "submodule", "src/app/main.ts", "typescript", "tree-sitter", "[]"),
+                ("src/core", "submodule", "src/core/engine.ts", "typescript", "tree-sitter", "[]"),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO commits (
+                sha, author_name, author_email, author_date, committer_date,
+                subject, body, merged_branch_hint, row_index, lane_index,
+                color_index, file_count, branches_json
+            ) VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, 0, 0, 1, '["main"]')
+            """,
+            [
+                ("c1", "Alice", "alice@example.com", "2026-05-01T10:00:00Z", "2026-05-01T10:00:00Z", "touch src index", 4),
+                ("c2", "Bob", "bob@example.com", "2026-05-02T10:00:00Z", "2026-05-02T10:00:00Z", "touch child app", 3),
+                ("c3", "Bob", "bob@example.com", "2026-05-03T10:00:00Z", "2026-05-03T10:00:00Z", "touch child core", 2),
+                ("c4", "Alice", "alice@example.com", "2026-05-04T10:00:00Z", "2026-05-04T10:00:00Z", "touch historical src root file", 1),
+                ("c5", "Bob", "bob@example.com", "2026-05-05T10:00:00Z", "2026-05-05T10:00:00Z", "touch historical child app file", 0),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO commit_files (commit_sha, path, old_path, status, additions, deletions) VALUES (?, ?, NULL, 'M', ?, ?)",
+            [
+                ("c1", "src/index.ts", 10, 2),
+                ("c2", "src/app/main.ts", 20, 5),
+                ("c3", "src/core/engine.ts", 15, 1),
+                ("c4", "src/other_top_file.ts", 5, 0),
+                ("c5", "src/app/legacy.ts", 8, 0),
+            ],
+        )
+
+    evo = get_module_evolution(db, "src", "submodule")
+    shas = [c["sha"] for c in evo["timeline"]]
+    assert shas == ["c1", "c4"]
+    assert evo["summary"]["total_commits"] == 2
+    assert evo["summary"]["total_additions"] == 15
+    assert evo["summary"]["total_deletions"] == 2
+

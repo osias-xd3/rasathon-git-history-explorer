@@ -198,20 +198,6 @@ def compare_branches(
     }
 
 
-def _path_matches_module(
-    path: str | None,
-    module_id: str,
-    exact_paths: set[str],
-) -> bool:
-    if not path:
-        return False
-    if path in exact_paths:
-        return True
-    if module_id == "(root)":
-        return "/" not in path
-    return path == module_id or path.startswith(f"{module_id}/")
-
-
 def get_module_evolution(
     db: RepoDatabase,
     module_id: str,
@@ -245,13 +231,24 @@ def get_module_evolution(
 
     current_files = [row["path"] for row in file_rows]
     exact_paths = set(current_files)
+    path_to_module, _, sorted_prefixes, known_modules = _load_module_lookup(
+        db, granularity
+    )
     commits_by_sha = {row["sha"]: row for row in commit_rows}
+
+    def _belongs_to_module(path: str | None) -> bool:
+        if not path:
+            return False
+        if path in exact_paths:
+            return True
+        return (
+            _resolve_module_id(path, path_to_module, sorted_prefixes, known_modules)
+            == module_id
+        )
 
     per_commit_files: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for cf in commit_file_rows:
-        if _path_matches_module(cf["path"], module_id, exact_paths) or _path_matches_module(
-            cf["old_path"], module_id, exact_paths
-        ):
+        if _belongs_to_module(cf["path"]) or _belongs_to_module(cf["old_path"]):
             per_commit_files[cf["commit_sha"]].append(
                 {
                     "path": cf["path"],

@@ -678,4 +678,110 @@ describe("EvolutionStudioPanel & LearningPathPanel", () => {
       screen.getByText(/Select a commit in the Metro DAG/i),
     ).toBeInTheDocument();
   });
+
+  it("fetches top_level modules when toggling Module Evolution granularity and resets to submodule from touched_modules chips", async () => {
+    mockedApi.compareBranches.mockResolvedValue(makeBranchComparison());
+    mockedApi.getDependencies.mockResolvedValue({
+      repo_id: "repo-1",
+      granularity: "top_level",
+      modules: [
+        {
+          id: "src",
+          granularity: "top_level",
+          name: "src",
+          parsing_mode: "ast",
+          parser_engine: "stdlib-ast",
+          file_count: 2,
+        },
+      ],
+      module_files: [
+        {
+          module_id: "src",
+          granularity: "top_level",
+          path: "src/app/main.py",
+          language: "python",
+          parser_engine: "stdlib-ast",
+          symbols: ["main"],
+        },
+      ],
+      dependencies: [],
+    });
+    mockedApi.getModuleEvolution.mockImplementation(
+      async (_repoId, moduleId, granularity = "submodule") => ({
+        ...makeModuleEvolution(),
+        module_id: moduleId,
+        module_name: moduleId,
+        granularity,
+      }),
+    );
+
+    render(
+      <EvolutionStudioPanel
+        repoId="repo-1"
+        branches={BRANCHES}
+        modules={MODULES}
+        knownFiles={["src/app/main.py"]}
+        onSelectCommit={vi.fn()}
+        onExplainBranchDiff={vi.fn()}
+        onAskChatbot={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(mockedApi.compareBranches).toHaveBeenCalledTimes(1),
+    );
+
+    // Switch to Module Evolution -> loads submodule src/app
+    fireEvent.click(screen.getByRole("tab", { name: /Module Evolution/i }));
+    await waitFor(() =>
+      expect(mockedApi.getModuleEvolution).toHaveBeenCalledWith(
+        "repo-1",
+        "src/app",
+        "submodule",
+        expect.any(AbortSignal),
+      ),
+    );
+
+    // Toggle to Top-Level -> must fetch top_level modules and query "src", NEVER "src/app"
+    fireEvent.click(screen.getByRole("button", { name: "Top-Level" }));
+    await waitFor(() =>
+      expect(mockedApi.getDependencies).toHaveBeenCalledWith(
+        "repo-1",
+        "top_level",
+        expect.any(AbortSignal),
+      ),
+    );
+    await waitFor(() =>
+      expect(mockedApi.getModuleEvolution).toHaveBeenCalledWith(
+        "repo-1",
+        "src",
+        "top_level",
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(mockedApi.getModuleEvolution).not.toHaveBeenCalledWith(
+      "repo-1",
+      "src/app",
+      "top_level",
+      expect.anything(),
+    );
+
+    // Return to Branch Comparison and click a touched_modules chip ("src/core") -> resets to submodule
+    fireEvent.click(screen.getByRole("tab", { name: /Branch Comparison/i }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /src\/core/i }),
+      ).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /src\/core/i }));
+
+    await waitFor(() =>
+      expect(mockedApi.getModuleEvolution).toHaveBeenCalledWith(
+        "repo-1",
+        "src/core",
+        "submodule",
+        expect.any(AbortSignal),
+      ),
+    );
+  });
 });

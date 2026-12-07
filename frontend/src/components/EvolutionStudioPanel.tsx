@@ -100,10 +100,21 @@ export function EvolutionStudioPanel({
   // Module evolution state
   const [moduleGranularity, setModuleGranularity] =
     useState<DependencyGranularity>("submodule");
+  const [fetchedModulesByGran, setFetchedModulesByGran] = useState<
+    Partial<Record<DependencyGranularity, ModuleInfo[]>>
+  >({});
+  const [modulesListLoading, setModulesListLoading] = useState(false);
+  const [modulesListError, setModulesListError] = useState<string | null>(null);
+
+  const propModulesForGran = useMemo(
+    () => modules.filter((m) => m.granularity === moduleGranularity),
+    [moduleGranularity, modules],
+  );
   const filteredModules = useMemo(() => {
-    const byGran = modules.filter((m) => m.granularity === moduleGranularity);
-    return byGran.length > 0 ? byGran : modules;
-  }, [moduleGranularity, modules]);
+    if (propModulesForGran.length > 0) return propModulesForGran;
+    return fetchedModulesByGran[moduleGranularity] ?? [];
+  }, [fetchedModulesByGran, moduleGranularity, propModulesForGran]);
+
   const [selectedModuleId, setSelectedModuleId] = useState<string>(
     filteredModules[0]?.id ?? "",
   );
@@ -127,6 +138,8 @@ export function EvolutionStudioPanel({
 
   const branchSeqRef = useRef(0);
   const branchAbortRef = useRef<AbortController | null>(null);
+  const depListSeqRef = useRef(0);
+  const depListAbortRef = useRef<AbortController | null>(null);
   const moduleSeqRef = useRef(0);
   const moduleAbortRef = useRef<AbortController | null>(null);
   const fileSeqRef = useRef(0);
@@ -135,6 +148,7 @@ export function EvolutionStudioPanel({
   useEffect(() => {
     return () => {
       branchAbortRef.current?.abort();
+      depListAbortRef.current?.abort();
       moduleAbortRef.current?.abort();
       fileAbortRef.current?.abort();
     };
@@ -146,10 +160,59 @@ export function EvolutionStudioPanel({
   }, [baseBranch, defaultBranch, secondaryBranch, targetBranch]);
 
   useEffect(() => {
-    if (
-      filteredModules.length > 0 &&
-      !filteredModules.some((m) => m.id === selectedModuleId)
-    ) {
+    if (subView !== "module") return;
+    if (propModulesForGran.length > 0) return;
+    if (fetchedModulesByGran[moduleGranularity] !== undefined) return;
+
+    depListSeqRef.current += 1;
+    const reqId = depListSeqRef.current;
+    depListAbortRef.current?.abort();
+    const controller = new AbortController();
+    depListAbortRef.current = controller;
+
+    setModulesListLoading(true);
+    setModulesListError(null);
+    void (async () => {
+      try {
+        const res = await api.getDependencies(
+          repoId,
+          moduleGranularity,
+          controller.signal,
+        );
+        if (depListSeqRef.current !== reqId) return;
+        setFetchedModulesByGran((prev) => ({
+          ...prev,
+          [moduleGranularity]: res.modules,
+        }));
+      } catch (err) {
+        if (isAbortError(err) || depListSeqRef.current !== reqId) return;
+        setModulesListError(
+          err instanceof Error
+            ? err.message
+            : "Failed to load module list for granularity.",
+        );
+      } finally {
+        if (depListSeqRef.current === reqId) {
+          setModulesListLoading(false);
+        }
+      }
+    })();
+  }, [
+    fetchedModulesByGran,
+    moduleGranularity,
+    propModulesForGran.length,
+    repoId,
+    subView,
+  ]);
+
+  useEffect(() => {
+    if (filteredModules.length === 0) {
+      if (selectedModuleId !== "") {
+        setSelectedModuleId("");
+      }
+      return;
+    }
+    if (!filteredModules.some((m) => m.id === selectedModuleId)) {
       setSelectedModuleId(filteredModules[0].id);
     }
   }, [filteredModules, selectedModuleId]);
@@ -270,12 +333,22 @@ export function EvolutionStudioPanel({
     }
   }, [baseBranch, loadBranchCompare, subView, targetBranch]);
 
-  // Auto-load module evolution when entering module sub-view
+  // Auto-load module evolution when entering module sub-view with a valid module for the active granularity
   useEffect(() => {
-    if (subView === "module" && selectedModuleId) {
+    if (
+      subView === "module" &&
+      selectedModuleId &&
+      filteredModules.some((m) => m.id === selectedModuleId)
+    ) {
       void loadModuleEvolution(selectedModuleId, moduleGranularity);
     }
-  }, [loadModuleEvolution, moduleGranularity, selectedModuleId, subView]);
+  }, [
+    filteredModules,
+    loadModuleEvolution,
+    moduleGranularity,
+    selectedModuleId,
+    subView,
+  ]);
 
   // Respond to external jump-to-file-timeline triggers
   useEffect(() => {
@@ -540,6 +613,9 @@ export function EvolutionStudioPanel({
                           key={mod.module_id}
                           type="button"
                           onClick={() => {
+                            setModuleGranularity("submodule");
+                            setModuleEvolution(null);
+                            setModuleError(null);
                             setSelectedModuleId(mod.module_id);
                             setSubView("module");
                           }}
@@ -702,7 +778,15 @@ export function EvolutionStudioPanel({
                 <div className="inline-flex rounded-md border border-slate-700 bg-slate-950 p-0.5 text-[11px]">
                   <button
                     type="button"
-                    onClick={() => setModuleGranularity("submodule")}
+                    onClick={() => {
+                      if (moduleGranularity !== "submodule") {
+                        moduleSeqRef.current += 1;
+                        moduleAbortRef.current?.abort();
+                        setModuleEvolution(null);
+                        setModuleError(null);
+                        setModuleGranularity("submodule");
+                      }
+                    }}
                     className={`rounded px-2.5 py-1 font-medium ${
                       moduleGranularity === "submodule"
                         ? "bg-sky-500/20 text-sky-200"
@@ -713,7 +797,15 @@ export function EvolutionStudioPanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setModuleGranularity("top_level")}
+                    onClick={() => {
+                      if (moduleGranularity !== "top_level") {
+                        moduleSeqRef.current += 1;
+                        moduleAbortRef.current?.abort();
+                        setModuleEvolution(null);
+                        setModuleError(null);
+                        setModuleGranularity("top_level");
+                      }
+                    }}
                     className={`rounded px-2.5 py-1 font-medium ${
                       moduleGranularity === "top_level"
                         ? "bg-sky-500/20 text-sky-200"
@@ -761,7 +853,21 @@ export function EvolutionStudioPanel({
               )}
             </div>
 
-            {filteredModules.length === 0 && (
+            {modulesListLoading && filteredModules.length === 0 && (
+              <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
+                <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+                <span>Loading modules for {moduleGranularity}...</span>
+              </div>
+            )}
+
+            {modulesListError && filteredModules.length === 0 && (
+              <div className="flex items-center gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                <span>{modulesListError}</span>
+              </div>
+            )}
+
+            {!modulesListLoading && !modulesListError && filteredModules.length === 0 && (
               <p className="rounded-lg border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
                 No modules indexed yet for this repository.
               </p>
