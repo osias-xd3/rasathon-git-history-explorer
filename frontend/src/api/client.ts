@@ -1,4 +1,5 @@
 import type {
+  BranchComparisonResponse,
   ChatHistoryMessage,
   ChatResponse,
   ChatStreamDoneEvent,
@@ -12,8 +13,12 @@ import type {
   DependencyGraphResponse,
   ExplanationResult,
   ExplorerScope,
+  FileTimelineResponse,
   IngestionProgressEvent,
   LLMSettingsResponse,
+  LearningPathOrder,
+  LearningPathResponse,
+  ModuleEvolutionResponse,
   RepoSummary,
   ResolvedCommitRange,
   UpdateLLMSettingsRequest,
@@ -238,6 +243,61 @@ export async function getCodeHealth(
 ): Promise<CodeHealthResponse> {
   return requestJson<CodeHealthResponse>(
     `/api/repos/${encodeURIComponent(repoId)}/insights/health`,
+    { signal },
+  );
+}
+
+export async function compareBranches(
+  repoId: string,
+  base: string,
+  target: string,
+  signal?: AbortSignal,
+): Promise<BranchComparisonResponse> {
+  const params = new URLSearchParams({ base, target });
+  return requestJson<BranchComparisonResponse>(
+    `/api/repos/${encodeURIComponent(repoId)}/insights/branches/compare?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function getModuleEvolution(
+  repoId: string,
+  moduleId: string,
+  granularity: DependencyGranularity = "submodule",
+  signal?: AbortSignal,
+): Promise<ModuleEvolutionResponse> {
+  const encodedPath = moduleId
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  const params = new URLSearchParams({ granularity });
+  return requestJson<ModuleEvolutionResponse>(
+    `/api/repos/${encodeURIComponent(repoId)}/insights/modules/${encodedPath}/evolution?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function getFileTimeline(
+  repoId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<FileTimelineResponse> {
+  const params = new URLSearchParams({ path });
+  return requestJson<FileTimelineResponse>(
+    `/api/repos/${encodeURIComponent(repoId)}/insights/files/timeline?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function getLearningPath(
+  repoId: string,
+  order: LearningPathOrder = "entrypoint_first",
+  granularity: DependencyGranularity = "submodule",
+  signal?: AbortSignal,
+): Promise<LearningPathResponse> {
+  const params = new URLSearchParams({ order, granularity });
+  return requestJson<LearningPathResponse>(
+    `/api/repos/${encodeURIComponent(repoId)}/insights/learning-path?${params.toString()}`,
     { signal },
   );
 }

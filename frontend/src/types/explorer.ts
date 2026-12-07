@@ -362,3 +362,183 @@ export interface CodeHealthResponse {
   single_owner_areas: ModuleOwnershipSummary[];
   metadata: CodeHealthMetadata;
 }
+
+export interface BranchDiffFile extends ChangedFile {
+  module_id: string;
+}
+
+export interface BranchTouchedModule {
+  module_id: string;
+  module_name: string;
+  file_count: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface BranchComparisonResponse {
+  repo_id: string;
+  base_branch: string;
+  target_branch: string;
+  base_sha: string;
+  target_sha: string;
+  merge_base: string | null;
+  ahead_count: number;
+  behind_count: number;
+  ahead_commits: CommitSummary[];
+  behind_commits: CommitSummary[];
+  diff_files: BranchDiffFile[];
+  diff_stats: {
+    files_changed: number;
+    additions: number;
+    deletions: number;
+  };
+  touched_modules: BranchTouchedModule[];
+}
+
+export interface ModuleEvolutionCommitFile {
+  path: string;
+  old_path: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface ModuleEvolutionCommit {
+  sha: string;
+  subject: string;
+  author_name: string;
+  author_email: string;
+  author_date: string;
+  committer_date: string;
+  branches: string[];
+  additions: number;
+  deletions: number;
+  total_churn: number;
+  files: ModuleEvolutionCommitFile[];
+}
+
+export interface ModuleEvolutionContributor {
+  author_name: string;
+  author_email: string;
+  commits: number;
+  lines_touched: number;
+}
+
+export interface ModuleEvolutionResponse {
+  repo_id: string;
+  module_id: string;
+  module_name: string;
+  granularity: DependencyGranularity;
+  file_count: number;
+  current_files: string[];
+  summary: {
+    total_commits: number;
+    total_additions: number;
+    total_deletions: number;
+    total_churn: number;
+    first_commit_at: string | null;
+    last_commit_at: string | null;
+  };
+  contributors: ModuleEvolutionContributor[];
+  timeline: ModuleEvolutionCommit[];
+}
+
+export interface FileFirstIntroduced {
+  sha: string;
+  subject: string;
+  author_name: string;
+  author_email: string;
+  author_date: string;
+  path: string;
+  old_path: string | null;
+  current_path: string;
+}
+
+export interface FileRenameEvent {
+  sha: string;
+  author_date: string;
+  subject: string;
+  old_path: string;
+  new_path: string;
+}
+
+export interface FileTimelineEntry {
+  sha: string;
+  parents: string[];
+  author_name: string;
+  author_email: string;
+  author_date: string;
+  committer_date: string;
+  subject: string;
+  path: string;
+  old_path: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+  total_churn: number;
+}
+
+export interface FileTimelineContributor {
+  author_name: string;
+  author_email: string;
+  commits: number;
+  additions: number;
+  deletions: number;
+  lines_touched: number;
+}
+
+export interface FileTimelineResponse {
+  repo_id: string;
+  file_path: string;
+  module_id: string;
+  first_introduced: FileFirstIntroduced;
+  rename_history: FileRenameEvent[];
+  contributors: FileTimelineContributor[];
+  summary: {
+    total_commits: number;
+    total_additions: number;
+    total_deletions: number;
+    total_churn: number;
+    rename_count: number;
+  };
+  timeline: FileTimelineEntry[];
+}
+
+export type LearningPathOrder = "entrypoint_first" | "bottom_up";
+
+export interface LearningPathOwner {
+  author_name: string;
+  author_email: string;
+  commits: number;
+  commit_share: number;
+}
+
+export interface LearningPathMilestoneCommit {
+  sha: string;
+  subject: string;
+  author_name: string;
+  author_date: string;
+}
+
+export interface LearningPathStep {
+  step_index: number;
+  module_id: string;
+  module_name: string;
+  granularity: DependencyGranularity;
+  order_mode: LearningPathOrder;
+  rationale: string;
+  is_entrypoint: boolean;
+  entrypoint_files: string[];
+  file_count: number;
+  primary_owner: LearningPathOwner | null;
+  milestone_commits: LearningPathMilestoneCommit[];
+  depends_on: string[];
+  depended_by: string[];
+}
+
+export interface LearningPathResponse {
+  repo_id: string;
+  granularity: DependencyGranularity;
+  order: LearningPathOrder;
+  steps: LearningPathStep[];
+}

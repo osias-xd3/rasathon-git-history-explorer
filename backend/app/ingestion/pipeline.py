@@ -10,10 +10,11 @@ import re
 import shutil
 import subprocess
 import threading
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
 from app.analysis.code_health import compute_code_health
+from app.analysis.evolution_and_path import compute_learning_path
 from app.analysis.dependency_mapper import (
     DependencyMapResult,
     build_dependency_maps,
@@ -137,6 +138,7 @@ def _compute_insights(
     db: RepoDatabase,
     bare_dir: Path,
     maps: dict[str, DependencyMapResult] | None = None,
+    blobs: dict[str, bytes] | None = None,
 ) -> None:
     """Compute and persist code health and evolution analytics during ingestion."""
     _ = bare_dir
@@ -155,6 +157,23 @@ def _compute_insights(
         module_files_override=module_files_override,
         module_names_override=module_names_override,
     )
+
+    granularities: list[Literal["submodule", "top_level"]] = (
+        list(maps.keys()) if maps else ["submodule", "top_level"]  # type: ignore[arg-type]
+    )
+    for gran in granularities:
+        dep_map = maps.get(gran) if maps is not None else None
+        for order_mode in ("entrypoint_first", "bottom_up"):
+            compute_learning_path(
+                db,
+                granularity=gran,
+                order=order_mode,
+                modules_override=dep_map.modules if dep_map is not None else None,
+                module_files_override=dep_map.module_files if dep_map is not None else None,
+                dependencies_override=dep_map.dependencies if dep_map is not None else None,
+                blobs_override=blobs,
+                persist=True,
+            )
 
 
 def _insert_initial_repo_row(
@@ -648,7 +667,7 @@ class IngestionManager:
                 detail="Computing code health and evolution metrics...",
                 repo_status="computing_insights",
             )
-            await _run_in_tracked_thread(job, _compute_insights, db, bare_dir, maps)
+            await _run_in_tracked_thread(job, _compute_insights, db, bare_dir, maps, blobs)
             _ensure_not_cancelled(job)
 
             self._publish_stage(
@@ -806,7 +825,7 @@ class IngestionManager:
 
         extracted = _extract_and_persist_git(db, bare_dir, self.settings)
         maps, blobs = _map_repo_dependencies(bare_dir, extracted.default_branch)
-        _compute_insights(db, bare_dir, maps)
+        _compute_insights(db, bare_dir, maps, blobs)
         persist_dependencies_and_fts(db, maps, blobs)
         _finalize_repo_ready(
             db,

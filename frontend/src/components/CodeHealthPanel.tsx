@@ -8,6 +8,7 @@ import {
   Flame,
   FolderTree,
   GitCommitHorizontal,
+  History,
   Link2,
   Loader2,
   MessageSquare,
@@ -23,6 +24,7 @@ interface CodeHealthPanelProps {
   loading?: boolean;
   error?: string | null;
   onSelectFile: (path: string) => void;
+  onOpenFileTimeline?: (path: string) => void;
   onFilterByAuthor: (authorEmail: string) => void;
   onAskChatbot: (scope: ExplorerScope) => void;
   onRetry?: () => void;
@@ -53,6 +55,7 @@ export function CodeHealthPanel({
   loading = false,
   error = null,
   onSelectFile,
+  onOpenFileTimeline,
   onFilterByAuthor,
   onAskChatbot,
   onRetry,
@@ -350,21 +353,35 @@ export function CodeHealthPanel({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAskChatbot({
-                          type: "file",
-                          path: file.path,
-                          label: file.path,
-                        })
-                      }
-                      className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/60 hover:text-sky-200"
-                      title={`Ask AI about ${file.path}`}
-                    >
-                      <MessageSquare className="h-3 w-3" />
-                      <span>Scope Chat</span>
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {onOpenFileTimeline && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenFileTimeline(file.path)}
+                          aria-label={`Open File Timeline for ${file.path}`}
+                          title={`Open File Timeline for ${file.path}`}
+                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/60 hover:text-sky-200"
+                        >
+                          <History className="h-3 w-3" />
+                          <span>Timeline</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAskChatbot({
+                            type: "file",
+                            path: file.path,
+                            label: file.path,
+                          })
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/60 hover:text-sky-200"
+                        title={`Ask AI about ${file.path}`}
+                      >
+                        <MessageSquare className="h-3 w-3" />
+                        <span>Scope Chat</span>
+                      </button>
+                    </div>
                   </div>
                 );
               })

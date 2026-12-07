@@ -5,6 +5,7 @@ import {
   GitBranch,
   GitCommit,
   GitMerge,
+  History,
   Loader2,
   MessageSquare,
   Quote,
@@ -32,6 +33,7 @@ interface CommitInspectorProps {
   onExplainCommit: (sha: string, force?: boolean) => void;
   onExplainRange: (startSha: string, endSha: string, force?: boolean) => void;
   onSelectFile?: (path: string) => void;
+  onOpenFileTimeline?: (path: string) => void;
   onAskChatbot: (scope: ExplorerScope) => void;
 }
 
@@ -46,9 +48,11 @@ function statusBadgeClasses(status: string): string {
 function ChangedFilesList({
   files,
   onSelectFile,
+  onOpenFileTimeline,
 }: {
   files: ChangedFile[];
   onSelectFile?: (path: string) => void;
+  onOpenFileTimeline?: (path: string) => void;
 }) {
   if (files.length === 0) {
     return <p className="text-xs text-slate-500">No changed files recorded.</p>;
@@ -81,6 +85,17 @@ function ChangedFilesList({
           <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
             <span className="text-emerald-400">+{file.additions}</span>
             <span className="text-rose-400">-{file.deletions}</span>
+            {onOpenFileTimeline && (
+              <button
+                type="button"
+                onClick={() => onOpenFileTimeline(file.path)}
+                aria-label={`Open File Timeline for ${file.path}`}
+                title={`Open File Timeline for ${file.path}`}
+                className="ml-1 rounded border border-slate-700 bg-slate-900 p-0.5 text-slate-300 hover:border-sky-500 hover:text-sky-200"
+              >
+                <History className="h-3 w-3" />
+              </button>
+            )}
           </div>
         </li>
       ))}
@@ -252,6 +267,7 @@ export function CommitInspector({
   onExplainCommit,
   onExplainRange,
   onSelectFile,
+  onOpenFileTimeline,
   onAskChatbot,
 }: CommitInspectorProps) {
   if (rangeLoading) {
@@ -386,7 +402,11 @@ export function CommitInspector({
             <FileCode2 className="h-3.5 w-3.5 text-slate-400" />
             <span>Combined Changed Files ({range.combined_files.length})</span>
           </div>
-          <ChangedFilesList files={range.combined_files} onSelectFile={onSelectFile} />
+          <ChangedFilesList
+            files={range.combined_files}
+            onSelectFile={onSelectFile}
+            onOpenFileTimeline={onOpenFileTimeline}
+          />
         </div>
       </div>
     );
@@ -531,7 +551,11 @@ export function CommitInspector({
           <FileCode2 className="h-3.5 w-3.5 text-slate-400" />
           <span>Changed Files ({commit.changed_files.length})</span>
         </div>
-        <ChangedFilesList files={commit.changed_files} onSelectFile={onSelectFile} />
+        <ChangedFilesList
+          files={commit.changed_files}
+          onSelectFile={onSelectFile}
+          onOpenFileTimeline={onOpenFileTimeline}
+        />
       </div>
     </div>
   );

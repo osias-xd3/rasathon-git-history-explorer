@@ -5,6 +5,7 @@ import {
   Bot,
   FileCode2,
   FolderTree,
+  History,
   Layers,
   Loader2,
   MessageSquare,
@@ -37,6 +38,7 @@ interface ModuleInspectorProps {
     force?: boolean,
   ) => void;
   onSelectFile: (path: string) => void;
+  onOpenFileTimeline?: (path: string) => void;
   onSelectCommit: (sha: string) => void;
   onAskChatbot: (scope: ExplorerScope) => void;
 }
@@ -58,6 +60,7 @@ export function ModuleInspector({
   onSelectModule,
   onExplainModule,
   onSelectFile,
+  onOpenFileTimeline,
   onSelectCommit,
   onAskChatbot,
 }: ModuleInspectorProps) {
@@ -384,9 +387,22 @@ export function ModuleInspector({
                   >
                     {file.path}
                   </button>
-                  <span className="shrink-0 rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                    {file.language}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                      {file.language}
+                    </span>
+                    {onOpenFileTimeline && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenFileTimeline(file.path)}
+                        aria-label={`Open File Timeline for ${file.path}`}
+                        title={`Open File Timeline for ${file.path}`}
+                        className="rounded border border-slate-700 bg-slate-900 p-0.5 text-slate-300 hover:border-sky-500 hover:text-sky-200"
+                      >
+                        <History className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {file.symbols.length > 0 && (
                   <div className="mt-1 truncate font-mono text-[10px] text-slate-500">

@@ -13,6 +13,11 @@ import { CodeHealthPanel } from "./components/CodeHealthPanel";
 import { CommitInspector } from "./components/CommitInspector";
 import { CommitMetroGraph } from "./components/CommitMetroGraph";
 import { DependencyMap } from "./components/DependencyMap";
+import {
+  EvolutionStudioPanel,
+  type EvolutionSubView,
+} from "./components/EvolutionStudioPanel";
+import { LearningPathPanel } from "./components/LearningPathPanel";
 import { ModuleInspector } from "./components/ModuleInspector";
 import { RepoIngestionBar } from "./components/RepoIngestionBar";
 import { SettingsPopover } from "./components/SettingsPopover";
@@ -113,6 +118,13 @@ export function App() {
   const [codeHealth, setCodeHealth] = useState<CodeHealthResponse | null>(null);
   const [codeHealthLoading, setCodeHealthLoading] = useState(false);
   const [codeHealthError, setCodeHealthError] = useState<string | null>(null);
+
+  const [evolutionSubView, setEvolutionSubView] =
+    useState<EvolutionSubView>("branches");
+  const [evolutionFileTarget, setEvolutionFileTarget] = useState<string | null>(
+    null,
+  );
+  const [evolutionFileNavSeq, setEvolutionFileNavSeq] = useState(0);
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
@@ -251,6 +263,8 @@ export function App() {
       setCodeHealth(null);
       setCodeHealthLoading(false);
       setCodeHealthError(null);
+      setEvolutionSubView("branches");
+      setEvolutionFileTarget(null);
       setChatMessages([]);
       setIngestionError(null);
       setCommits([]);
@@ -371,6 +385,8 @@ export function App() {
       setCodeHealth(null);
       setCodeHealthLoading(false);
       setCodeHealthError(null);
+      setEvolutionSubView("branches");
+      setEvolutionFileTarget(null);
       setChatMessages([]);
       setCommits([]);
       setBranches([]);
@@ -453,6 +469,8 @@ export function App() {
         setCodeHealth(null);
         setCodeHealthLoading(false);
         setCodeHealthError(null);
+        setEvolutionSubView("branches");
+        setEvolutionFileTarget(null);
         setChatMessages([]);
         setProgress(null);
         setIngestionError(null);
@@ -590,7 +608,7 @@ export function App() {
 
   useEffect(() => {
     if (
-      activeTab !== "dependencies" ||
+      (activeTab !== "dependencies" && activeTab !== "evolution") ||
       !activeRepoId ||
       activeRepo?.status !== "ready"
     ) {
@@ -868,6 +886,37 @@ export function App() {
     [activeRepoId, filters, loadCommits],
   );
 
+  const jumpToFileTimeline = useCallback((path: string) => {
+    setActiveScope({ type: "file", path, label: path });
+    setEvolutionSubView("file");
+    setEvolutionFileTarget(path);
+    setEvolutionFileNavSeq((prev) => prev + 1);
+    setActiveTab("evolution");
+  }, []);
+
+  const handleOpenModuleInMap = useCallback(
+    (moduleId: string, granularity: DependencyGranularity) => {
+      setDependencyGranularity(granularity);
+      setActiveTab("dependencies");
+      handleSelectModule(moduleId, granularity);
+    },
+    [handleSelectModule],
+  );
+
+  const knownEvolutionFiles = useMemo(() => {
+    const paths = new Set<string>();
+    for (const mf of dependencyGraph?.module_files ?? []) {
+      paths.add(mf.path);
+    }
+    for (const fh of codeHealth?.file_hotspots ?? []) {
+      paths.add(fh.path);
+    }
+    for (const cf of selectedCommit?.changed_files ?? []) {
+      paths.add(cf.path);
+    }
+    return Array.from(paths).sort();
+  }, [codeHealth, dependencyGraph, selectedCommit]);
+
   const handleFilterByAuthor = useCallback(
     (authorEmail: string) => {
       setActiveTab("graph");
@@ -1084,6 +1133,7 @@ export function App() {
               loading={codeHealthLoading}
               error={codeHealthError}
               onSelectFile={jumpToFile}
+              onOpenFileTimeline={jumpToFileTimeline}
               onFilterByAuthor={handleFilterByAuthor}
               onAskChatbot={handleAskChatbot}
               onRetry={() => {
@@ -1093,20 +1143,31 @@ export function App() {
                 }
               }}
             />
+          ) : activeTab === "evolution" ? (
+            <EvolutionStudioPanel
+              key={activeRepoId ?? "none"}
+              repoId={activeRepoId}
+              branches={branches}
+              modules={dependencyGraph?.modules ?? []}
+              knownFiles={knownEvolutionFiles}
+              initialSubView={evolutionSubView}
+              initialFilePath={evolutionFileTarget}
+              fileNavigationSeq={evolutionFileNavSeq}
+              onSelectCommit={(sha) => void jumpToCommit(sha)}
+              onExplainBranchDiff={(baseSha, targetSha) =>
+                void handleSelectRange(baseSha, targetSha)
+              }
+              onOpenInMap={handleOpenModuleInMap}
+              onAskChatbot={handleAskChatbot}
+            />
           ) : (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-              <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-5 py-4">
-                <h2 className="text-sm font-semibold text-slate-200">
-                  {TABS.find((t) => t.id === activeTab)?.label} Workspace
-                </h2>
-                <p className="mt-1 max-w-md text-xs text-slate-400">
-                  Repository <code className="font-mono text-sky-300">{activeRepoId}</code> is ready.
-                  This view is wired to shared workspace state (
-                  <code className="font-mono text-slate-300">{formatScopeLabel(activeScope)}</code>)
-                  and will render interactive visualizations in the upcoming modules.
-                </p>
-              </div>
-            </div>
+            <LearningPathPanel
+              key={activeRepoId ?? "none"}
+              repoId={activeRepoId}
+              onOpenInMap={handleOpenModuleInMap}
+              onSelectCommit={(sha) => void jumpToCommit(sha)}
+              onAskChatbot={handleAskChatbot}
+            />
           )}
         </div>
 
@@ -1130,6 +1191,7 @@ export function App() {
                   void handleExplainModule(moduleId, gran, force)
                 }
                 onSelectFile={jumpToFile}
+                onOpenFileTimeline={jumpToFileTimeline}
                 onSelectCommit={(sha) => void jumpToCommit(sha)}
                 onAskChatbot={handleAskChatbot}
               />
@@ -1148,6 +1210,7 @@ export function App() {
                 onExplainCommit={(sha, force) => void handleExplainCommit(sha, force)}
                 onExplainRange={(start, end, force) => void handleExplainRange(start, end, force)}
                 onSelectFile={jumpToFile}
+                onOpenFileTimeline={jumpToFileTimeline}
                 onAskChatbot={handleAskChatbot}
               />
             )}
