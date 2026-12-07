@@ -387,3 +387,24 @@ def test_tsconfig_specific_path_priority_and_empty_repo(repo_db: RepoDatabase):
     assert ("src/routes", "src/ui") not in edges
 
 
+def test_extensionless_dotted_js_ts_filenames_and_barrel_dirs():
+    blobs = {
+        "src/routes/user.controller.ts": (
+            b"import { UserService } from '../services/user.service';\n"
+            b"import { routerV1 } from '../v1.0';\n"
+            b"import { helper } from './local.util';\n"
+        ),
+        "src/routes/local.util.ts": b"export const helper = () => 1;\n",
+        "src/services/user.service.ts": b"export class UserService {}\n",
+        "src/v1.0/index.ts": b"export const routerV1 = {};\n",
+    }
+
+    maps = build_dependency_maps(set(blobs.keys()), blobs)
+    edges = {(e["source_module"], e["target_module"]): e for e in maps["submodule"].dependencies}
+    assert ("src/routes", "src/services") in edges
+    assert edges[("src/routes", "src/services")]["evidence"][0]["target_file"] == "src/services/user.service.ts"
+    assert ("src/routes", "src/v1.0") in edges
+    assert edges[("src/routes", "src/v1.0")]["evidence"][0]["target_file"] == "src/v1.0/index.ts"
+
+
+

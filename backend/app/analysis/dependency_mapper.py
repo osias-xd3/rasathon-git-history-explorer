@@ -386,7 +386,7 @@ def _resolve_js_ts_candidate(candidate: str, valid_paths_set: set[str]) -> str |
             if alt in valid_paths_set:
                 return alt
 
-    if not ext:
+    if ext not in _JS_TS_EXTENSIONS and not norm.endswith(".d.ts"):
         for alt_ext in _JS_TS_EXTENSIONS:
             alt = f"{norm}{alt_ext}"
             if alt in valid_paths_set:
