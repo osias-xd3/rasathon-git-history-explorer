@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+.vite/
+
+# App runtime data & logs
+data/
+.env
+.env.local
+
+# Tooling / Worktrees
+.worktrees/
+worktrees/
+.superpowers/
+.DS_Store

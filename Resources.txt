@@ -1,0 +1,7 @@
+Testing Repo
+
+Mandatory:
+https://github.com/JosephDoUrden/Book-Store-Project
+
+Optional (Encouraged):
+https://github.com/upstash/jstack/tree/main
