@@ -280,3 +280,85 @@ export type ChatStreamEvent =
   | ChatStreamMetaEvent
   | ChatStreamTokenEvent
   | ChatStreamDoneEvent;
+
+export interface FileHotspot {
+  path: string;
+  module_id: string;
+  commit_count: number;
+  additions: number;
+  deletions: number;
+  total_churn: number;
+  recent_30d_commits: number;
+  recent_90d_commits: number;
+  last_commit_at: string;
+  on_default_branch: boolean;
+}
+
+export interface ModuleHotspot {
+  module_id: string;
+  module_name: string;
+  commit_count: number;
+  file_count: number;
+  additions: number;
+  deletions: number;
+  total_churn: number;
+  recent_30d_commits: number;
+  recent_90d_commits: number;
+  last_commit_at: string;
+}
+
+export interface CoChangePair {
+  file_a: string;
+  file_b: string;
+  module_a: string;
+  module_b: string;
+  support: number;
+  confidence: number;
+  jaccard: number;
+  commits_a: number;
+  commits_b: number;
+}
+
+export interface AuthorOwnershipShare {
+  author_email: string;
+  author_name: string;
+  commits: number;
+  commit_share: number;
+  lines_touched: number;
+  last_commit_at: string;
+}
+
+export interface ModuleOwnershipSummary {
+  module_id: string;
+  module_name: string;
+  total_commits: number;
+  total_lines_touched: number;
+  top_author_name: string;
+  top_author_email: string;
+  top_author_commits: number;
+  top_author_share: number;
+  is_single_owner: boolean;
+  label: string | null;
+  last_commit_at: string;
+  authors: AuthorOwnershipShare[];
+}
+
+export interface CodeHealthMetadata {
+  bulk_commit_file_limit: number;
+  excluded_bulk_commits: number;
+  min_co_change_support: number;
+  min_owner_commits: number;
+  single_owner_threshold: number;
+  head_commit_date: string | null;
+  total_commits_analyzed: number;
+}
+
+export interface CodeHealthResponse {
+  repo_id: string;
+  file_hotspots: FileHotspot[];
+  module_hotspots: ModuleHotspot[];
+  co_changes: CoChangePair[];
+  module_ownership: ModuleOwnershipSummary[];
+  single_owner_areas: ModuleOwnershipSummary[];
+  metadata: CodeHealthMetadata;
+}

@@ -13,6 +13,7 @@ import threading
 from typing import Any, TypeVar
 from uuid import uuid4
 
+from app.analysis.code_health import compute_code_health
 from app.analysis.dependency_mapper import (
     DependencyMapResult,
     build_dependency_maps,
@@ -132,9 +133,28 @@ def _map_repo_dependencies(
     return maps, blobs
 
 
-def _compute_insights(db: RepoDatabase, bare_dir: Path) -> None:
-    """Compute pre-cached analytics; extended in subsequent analytics tasks."""
-    _ = (db, bare_dir)
+def _compute_insights(
+    db: RepoDatabase,
+    bare_dir: Path,
+    maps: dict[str, DependencyMapResult] | None = None,
+) -> None:
+    """Compute and persist code health and evolution analytics during ingestion."""
+    _ = bare_dir
+    module_files_override: dict[str, str] | None = None
+    module_names_override: dict[str, str] | None = None
+    if maps is not None and "submodule" in maps:
+        sub_map = maps["submodule"]
+        module_files_override = {
+            mf["path"]: mf["module_id"] for mf in sub_map.module_files
+        }
+        module_names_override = {
+            mod["id"]: (mod["name"] or mod["id"]) for mod in sub_map.modules
+        }
+    compute_code_health(
+        db,
+        module_files_override=module_files_override,
+        module_names_override=module_names_override,
+    )
 
 
 def _insert_initial_repo_row(
@@ -628,7 +648,7 @@ class IngestionManager:
                 detail="Computing code health and evolution metrics...",
                 repo_status="computing_insights",
             )
-            await _run_in_tracked_thread(job, _compute_insights, db, bare_dir)
+            await _run_in_tracked_thread(job, _compute_insights, db, bare_dir, maps)
             _ensure_not_cancelled(job)
 
             self._publish_stage(
@@ -786,7 +806,7 @@ class IngestionManager:
 
         extracted = _extract_and_persist_git(db, bare_dir, self.settings)
         maps, blobs = _map_repo_dependencies(bare_dir, extracted.default_branch)
-        _compute_insights(db, bare_dir)
+        _compute_insights(db, bare_dir, maps)
         persist_dependencies_and_fts(db, maps, blobs)
         _finalize_repo_ready(
             db,

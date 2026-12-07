@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import * as api from "./api/client";
 import { ChatbotDrawer } from "./components/ChatbotDrawer";
+import { CodeHealthPanel } from "./components/CodeHealthPanel";
 import { CommitInspector } from "./components/CommitInspector";
 import { CommitMetroGraph } from "./components/CommitMetroGraph";
 import { DependencyMap } from "./components/DependencyMap";
@@ -19,6 +20,7 @@ import type {
   AuthorFacet,
   BranchInfo,
   ChatMessage,
+  CodeHealthResponse,
   CommitDetail,
   CommitListFilters,
   CommitSummary,
@@ -108,6 +110,10 @@ export function App() {
     string | null
   >(null);
 
+  const [codeHealth, setCodeHealth] = useState<CodeHealthResponse | null>(null);
+  const [codeHealthLoading, setCodeHealthLoading] = useState(false);
+  const [codeHealthError, setCodeHealthError] = useState<string | null>(null);
+
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   const sseCleanupRef = useRef<(() => void) | null>(null);
@@ -125,6 +131,9 @@ export function App() {
   const lastDepRequestKeyRef = useRef<string | null>(null);
   const moduleExplanationSeqRef = useRef(0);
   const moduleExplanationAbortRef = useRef<AbortController | null>(null);
+  const codeHealthSeqRef = useRef(0);
+  const codeHealthAbortRef = useRef<AbortController | null>(null);
+  const lastHealthRequestRepoRef = useRef<string | null>(null);
 
   const abortInFlightRepoWork = useCallback(() => {
     repoSwitchSeqRef.current += 1;
@@ -150,6 +159,10 @@ export function App() {
     moduleExplanationSeqRef.current += 1;
     moduleExplanationAbortRef.current?.abort();
     moduleExplanationAbortRef.current = null;
+
+    codeHealthSeqRef.current += 1;
+    codeHealthAbortRef.current?.abort();
+    codeHealthAbortRef.current = null;
   }, []);
 
   const refreshSettings = useCallback(async () => {
@@ -234,6 +247,10 @@ export function App() {
       setModuleExplanation(null);
       setModuleExplanationLoading(false);
       setModuleExplanationError(null);
+      lastHealthRequestRepoRef.current = null;
+      setCodeHealth(null);
+      setCodeHealthLoading(false);
+      setCodeHealthError(null);
       setChatMessages([]);
       setIngestionError(null);
       setCommits([]);
@@ -326,6 +343,10 @@ export function App() {
       moduleExplanationAbortRef.current?.abort();
       moduleExplanationAbortRef.current = null;
 
+      codeHealthSeqRef.current += 1;
+      codeHealthAbortRef.current?.abort();
+      codeHealthAbortRef.current = null;
+
       activeRepoIdRef.current = repoId;
       setActiveRepoId(repoId);
       setActiveRepo(null);
@@ -346,6 +367,10 @@ export function App() {
       setModuleExplanation(null);
       setModuleExplanationLoading(false);
       setModuleExplanationError(null);
+      lastHealthRequestRepoRef.current = null;
+      setCodeHealth(null);
+      setCodeHealthLoading(false);
+      setCodeHealthError(null);
       setChatMessages([]);
       setCommits([]);
       setBranches([]);
@@ -424,6 +449,10 @@ export function App() {
         setModuleExplanation(null);
         setModuleExplanationLoading(false);
         setModuleExplanationError(null);
+        lastHealthRequestRepoRef.current = null;
+        setCodeHealth(null);
+        setCodeHealthLoading(false);
+        setCodeHealthError(null);
         setChatMessages([]);
         setProgress(null);
         setIngestionError(null);
@@ -588,6 +617,68 @@ export function App() {
     dependencyGranularity,
     dependencyGraph,
     loadDependencies,
+  ]);
+
+  const loadCodeHealth = useCallback(async (repoId: string) => {
+    codeHealthSeqRef.current += 1;
+    const reqId = codeHealthSeqRef.current;
+    codeHealthAbortRef.current?.abort();
+    const controller = new AbortController();
+    codeHealthAbortRef.current = controller;
+
+    setCodeHealthLoading(true);
+    setCodeHealthError(null);
+    try {
+      const res = await api.getCodeHealth(repoId, controller.signal);
+      if (
+        codeHealthSeqRef.current !== reqId ||
+        activeRepoIdRef.current !== repoId
+      ) {
+        return;
+      }
+      setCodeHealth(res);
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (
+        codeHealthSeqRef.current !== reqId ||
+        activeRepoIdRef.current !== repoId
+      ) {
+        return;
+      }
+      setCodeHealth(null);
+      setCodeHealthError(
+        err instanceof Error ? err.message : "Failed to load code health.",
+      );
+    } finally {
+      if (codeHealthSeqRef.current === reqId) {
+        setCodeHealthLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      activeTab !== "health" ||
+      !activeRepoId ||
+      activeRepo?.status !== "ready"
+    ) {
+      return;
+    }
+    if (lastHealthRequestRepoRef.current === activeRepoId) {
+      return;
+    }
+    if (codeHealth !== null && codeHealth.repo_id === activeRepoId) {
+      lastHealthRequestRepoRef.current = activeRepoId;
+      return;
+    }
+    lastHealthRequestRepoRef.current = activeRepoId;
+    void loadCodeHealth(activeRepoId);
+  }, [
+    activeRepo?.status,
+    activeRepoId,
+    activeTab,
+    codeHealth,
+    loadCodeHealth,
   ]);
 
   const handleExplainCommit = useCallback(
@@ -768,6 +859,22 @@ export function App() {
         const nextFilters: CommitListFilters = {
           ...filters,
           file_path: path,
+          offset: 0,
+        };
+        setFilters(nextFilters);
+        void loadCommits(activeRepoId, nextFilters);
+      }
+    },
+    [activeRepoId, filters, loadCommits],
+  );
+
+  const handleFilterByAuthor = useCallback(
+    (authorEmail: string) => {
+      setActiveTab("graph");
+      if (activeRepoId) {
+        const nextFilters: CommitListFilters = {
+          ...filters,
+          author_email: authorEmail,
           offset: 0,
         };
         setFilters(nextFilters);
@@ -970,6 +1077,22 @@ export function App() {
                 }
               }}
             />
+          ) : activeTab === "health" ? (
+            <CodeHealthPanel
+              key={activeRepoId ?? "none"}
+              health={codeHealth}
+              loading={codeHealthLoading}
+              error={codeHealthError}
+              onSelectFile={jumpToFile}
+              onFilterByAuthor={handleFilterByAuthor}
+              onAskChatbot={handleAskChatbot}
+              onRetry={() => {
+                if (activeRepoId) {
+                  lastHealthRequestRepoRef.current = activeRepoId;
+                  void loadCodeHealth(activeRepoId);
+                }
+              }}
+            />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
               <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-5 py-4">
@@ -1010,7 +1133,23 @@ export function App() {
                 onSelectCommit={(sha) => void jumpToCommit(sha)}
                 onAskChatbot={handleAskChatbot}
               />
-            ) : (
+            ) : activeTab === "health" ? (
+            <CodeHealthPanel
+              key={activeRepoId ?? "none"}
+              health={codeHealth}
+              loading={codeHealthLoading}
+              error={codeHealthError}
+              onSelectFile={jumpToFile}
+              onFilterByAuthor={handleFilterByAuthor}
+              onAskChatbot={handleAskChatbot}
+              onRetry={() => {
+                if (activeRepoId) {
+                  lastHealthRequestRepoRef.current = activeRepoId;
+                  void loadCodeHealth(activeRepoId);
+                }
+              }}
+            />
+          ) : (
               <CommitInspector
                 key={activeRepoId ?? "none"}
                 commit={selectedCommit}

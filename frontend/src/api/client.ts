@@ -4,6 +4,7 @@ import type {
   ChatStreamDoneEvent,
   ChatStreamEvent,
   ChatStreamMetaEvent,
+  CodeHealthResponse,
   CommitDetail,
   CommitListFilters,
   CommitListResponse,
@@ -227,6 +228,16 @@ export async function getDependencies(
   const params = new URLSearchParams({ granularity });
   return requestJson<DependencyGraphResponse>(
     `/api/repos/${encodeURIComponent(repoId)}/dependencies?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function getCodeHealth(
+  repoId: string,
+  signal?: AbortSignal,
+): Promise<CodeHealthResponse> {
+  return requestJson<CodeHealthResponse>(
+    `/api/repos/${encodeURIComponent(repoId)}/insights/health`,
     { signal },
   );
 }
