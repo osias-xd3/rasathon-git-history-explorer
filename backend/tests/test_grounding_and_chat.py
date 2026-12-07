@@ -1,0 +1,657 @@
+"""Tests for grounded commit/range/module explanations, SQLite fast-paths, pickaxe chat, and HTTP/SSE endpoints."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+
+from fastapi.testclient import TestClient
+import httpx
+import pytest
+
+from app.ai.grounding import answer_chat, explain_commit, explain_module, explain_range
+from app.ai.llm_client import LLMUnavailableError
+from app.analysis.dependency_mapper import build_dependency_maps, persist_dependencies_and_fts
+from app.config import ProviderProfile, Settings
+from app.ingestion.clone_runner import read_head_tree_and_blobs
+from app.ingestion.git_extractor import extract_git_history, persist_git_history
+from app.main import create_app
+from app.storage.db import RepoDatabase
+
+
+def _git(repo_dir: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo_dir), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()
+
+
+def _init_sample_work_repo(work: Path) -> dict[str, str]:
+    work.mkdir(parents=True, exist_ok=True)
+    _git(work, "init", "-b", "main")
+    _git(work, "config", "user.name", "Alice Dev")
+    _git(work, "config", "user.email", "alice@example.com")
+
+    (work / "src").mkdir()
+    (work / "src" / "util.py").write_text("def ok():\n    return True\n")
+    (work / "src" / "app.py").write_text("from src.util import ok\n\ndef main():\n    return ok()\n")
+    _git(work, "add", ".")
+    env_1 = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": "2025-02-01T10:00:00+00:00",
+        "GIT_COMMITTER_DATE": "2025-02-01T10:00:00+00:00",
+    }
+    _git(work, "commit", "-m", "Initial project setup", env=env_1)
+    init_sha = _git(work, "rev-parse", "HEAD")
+
+    # Vague commit message adding retry logic (tests git log -S pickaxe)
+    (work / "src" / "retry.py").write_text(
+        "def retry_with_backoff(fn, attempts=3):\n"
+        "    for attempt in range(attempts):\n"
+        "        try:\n"
+        "            return fn()\n"
+        "        except RuntimeError:\n"
+        "            if attempt == attempts - 1:\n"
+        "                raise\n"
+    )
+    _git(work, "add", ".")
+    env_2 = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Bob Engineer",
+        "GIT_AUTHOR_EMAIL": "bob@example.com",
+        "GIT_COMMITTER_NAME": "Bob Engineer",
+        "GIT_COMMITTER_EMAIL": "bob@example.com",
+        "GIT_AUTHOR_DATE": "2025-02-02T11:00:00+00:00",
+        "GIT_COMMITTER_DATE": "2025-02-02T11:00:00+00:00",
+    }
+    _git(work, "commit", "-m", "chore: update helper module", env=env_2)
+    retry_sha = _git(work, "rev-parse", "HEAD")
+
+    # Multi-file commit (>120 chars diff) without rationale in commit message, plus lockfile
+    (work / "src" / "app.py").write_text(
+        "from src.util import ok\n"
+        "from src.retry import retry_with_backoff\n\n"
+        "def main():\n"
+        "    return retry_with_backoff(ok)\n"
+    )
+    (work / "package-lock.json").write_text(
+        '{\n  "name": "sample",\n  "lockfileVersion": 3,\n  "packages": {"": {"version": "1.0.0"}}\n}\n'
+    )
+    (work / "src" / "helpers.py").write_text(
+        "def format_status(flag: bool) -> str:\n"
+        "    return 'enabled' if flag else 'disabled'\n"
+    )
+    _git(work, "add", ".")
+    env_3 = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": "2025-02-03T12:00:00+00:00",
+        "GIT_COMMITTER_DATE": "2025-02-03T12:00:00+00:00",
+    }
+    _git(work, "commit", "-m", "Update app wiring and lockfile", env=env_3)
+    multi_sha = _git(work, "rev-parse", "HEAD")
+
+    # Feature branch with explicit rationale in commit message
+    _git(work, "checkout", "-b", "feat/auth")
+    (work / "src" / "auth.py").write_text(
+        "def verify_jwt_token(token: str) -> bool:\n"
+        "    return bool(token and token.startswith('Bearer '))\n"
+    )
+    _git(work, "add", ".")
+    env_4 = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": "2025-02-04T13:00:00+00:00",
+        "GIT_COMMITTER_DATE": "2025-02-04T13:00:00+00:00",
+    }
+    _git(
+        work,
+        "commit",
+        "-m",
+        "Add token verification\n\nTokens failed validation during clock skew.",
+        env=env_4,
+    )
+    auth_sha = _git(work, "rev-parse", "HEAD")
+
+    # Advance main so feat/auth and main are divergent
+    _git(work, "checkout", "main")
+    (work / "src" / "sub").mkdir()
+    (work / "src" / "sub" / "__init__.py").write_text("")
+    (work / "src" / "sub" / "worker.py").write_text(
+        "from src.util import ok\n\ndef run_worker():\n    return ok()\n"
+    )
+    (work / "src" / "config.py").write_text(
+        "from src.util import ok\n\nDEFAULT_TIMEOUT = 5\n\ndef check_ready():\n    return ok()\n"
+    )
+    _git(work, "add", ".")
+    env_5 = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": "2025-02-05T14:00:00+00:00",
+        "GIT_COMMITTER_DATE": "2025-02-05T14:00:00+00:00",
+    }
+    _git(
+        work,
+        "commit",
+        "-m",
+        "Add runtime config\n\nTimeout defaults prevented hang under load.",
+        env=env_5,
+    )
+    main_tip_sha = _git(work, "rev-parse", "HEAD")
+
+    return {
+        "init": init_sha,
+        "retry": retry_sha,
+        "multi_file": multi_sha,
+        "auth": auth_sha,
+        "main_tip": main_tip_sha,
+        "work_dir": str(work),
+    }
+
+
+def _make_indexed_test_repo(tmp_path: Path) -> tuple[RepoDatabase, Path, dict[str, str]]:
+    work = tmp_path / "work"
+    shas = _init_sample_work_repo(work)
+    bare_dir = tmp_path / "repo.git"
+    subprocess.run(
+        ["git", "clone", "--bare", str(work), str(bare_dir)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    db = RepoDatabase(tmp_path / "repo.sqlite")
+    db.init_schema()
+
+    extracted = extract_git_history(
+        bare_dir,
+        max_branches=25,
+        max_commits_per_branch=500,
+        max_total_commits=2000,
+    )
+    persist_git_history(db, extracted)
+    file_paths, blobs = read_head_tree_and_blobs(bare_dir)
+    maps = build_dependency_maps(file_paths, blobs)
+    persist_dependencies_and_fts(db, maps, blobs)
+
+    return db, bare_dir, shas
+
+
+def _parse_sse_events(raw_text: str) -> list[dict]:
+    events: list[dict] = []
+    for block in raw_text.strip().split("\n\n"):
+        data_lines = [
+            line[len("data:") :].strip()
+            for line in block.splitlines()
+            if line.startswith("data:")
+        ]
+        if data_lines:
+            events.append(json.loads("\n".join(data_lines)))
+    return events
+
+
+@pytest.mark.asyncio
+async def test_commit_explain_tracks_unanalyzed_and_template_fallback(tmp_path):
+    # Setup local bare repo + RepoDatabase via ingestion helper, with commit touching 2 files (> 120 chars diff)
+    db, bare_dir, shas = _make_indexed_test_repo(tmp_path)
+
+    class OfflineLLM:
+        async def generate_complete(self, *a, **kw):
+            raise LLMUnavailableError("down")
+
+    tiny = ProviderProfile(
+        name="tiny", max_diff_chars=120, num_ctx=2048, max_evidence=4, max_concurrent=1
+    )
+    res = await explain_commit(db, bare_dir, shas["multi_file"], OfflineLLM(), tiny)
+    assert res.mode == "template_fallback"
+    assert len(res.unanalyzed_parts) >= 1
+    assert res.stated_why is None  # commit message lacked rationale
+
+
+@pytest.mark.asyncio
+async def test_chat_fast_path_pickaxe_and_empty_evidence_refusal(tmp_path):
+    db, bare_dir, shas = _make_indexed_test_repo(tmp_path)
+
+    class FakeLLM:
+        async def generate_complete(self, *a, **kw):
+            return type(
+                "R",
+                (),
+                {
+                    "text": f"Added in [commit:{shas['retry']}] in [file:src/retry.py].",
+                    "prompt_eval_count": 50,
+                    "eval_count": 10,
+                    "cancelled": False,
+                },
+            )()
+
+    prof = ProviderProfile(
+        name="small", max_diff_chars=6000, num_ctx=4096, max_evidence=6, max_concurrent=1
+    )
+
+    who = await answer_chat(
+        db, bare_dir, "Who changed this commit?", {"type": "commit", "id": shas["retry"]}, [], FakeLLM(), prof
+    )
+    assert who.mode == "fast_path" and len(who.citations) >= 1
+
+    when_added = await answer_chat(
+        db, bare_dir, "When was the retry feature added?", {"type": "repo"}, [], FakeLLM(), prof
+    )
+    assert any(ev["commit_sha"] == shas["retry"] for ev in when_added.evidence)
+
+    empty = await answer_chat(
+        db,
+        bare_dir,
+        "Why was xylophoneQuantumFlux disabled?",
+        {"type": "repo"},
+        [],
+        FakeLLM(),
+        prof,
+    )
+    assert empty.citations == [] and "not contain enough information" in empty.answer.lower()
+
+
+@pytest.mark.asyncio
+async def test_commit_explain_cache_not_poisoned_by_fallback_and_diff_priority(tmp_path):
+    db, bare_dir, shas = _make_indexed_test_repo(tmp_path)
+    prof = ProviderProfile(
+        name="small", max_diff_chars=6000, num_ctx=4096, max_evidence=6, max_concurrent=1
+    )
+
+    class OfflineLLM:
+        async def generate_complete(self, *a, **kw):
+            raise LLMUnavailableError("offline")
+
+    # Template fallback must NOT be written into ai_cache
+    fallback_res = await explain_commit(db, bare_dir, shas["auth"], OfflineLLM(), prof)
+    assert fallback_res.mode == "template_fallback"
+    assert fallback_res.cached is False
+
+    seen_prompts: list[str] = []
+
+    class RecordingLLM:
+        async def generate_complete(self, system_prompt, user_prompt, trailing_rule, **kw):
+            seen_prompts.append(user_prompt)
+            return type(
+                "R",
+                (),
+                {
+                    "text": json.dumps(
+                        {
+                            "what_changed": f"Added JWT verification in [file:src/auth.py] ([commit:{shas['auth'][:7]}]).",
+                            "stated_why_quote": "tokens failed   validation during clock skew.",
+                            "cited_files": ["src/auth.py", "src/nonexistent.py"],
+                        }
+                    ),
+                    "prompt_eval_count": 40,
+                    "eval_count": 20,
+                    "cancelled": False,
+                },
+            )()
+
+    # Must invoke LLM since fallback did not poison cache
+    llm_res = await explain_commit(db, bare_dir, shas["auth"], RecordingLLM(), prof)
+    assert llm_res.mode == "llm"
+    assert llm_res.cached is False
+    assert llm_res.stated_why == "Tokens failed validation during clock skew."
+    assert llm_res.cited_files == ["src/auth.py"]
+    assert shas["auth"] in llm_res.cited_commits
+    assert len(seen_prompts) == 1
+
+    # Second call hits ai_cache without calling LLM
+    class ExplodingLLM:
+        async def generate_complete(self, *a, **kw):
+            raise AssertionError("Should have returned cached result")
+
+    cached_res = await explain_commit(db, bare_dir, shas["auth"], ExplodingLLM(), prof)
+    assert cached_res.cached is True
+    assert cached_res.mode == "llm"
+    assert cached_res.stated_why == "Tokens failed validation during clock skew."
+
+    # Verify diff prioritization places .py files ahead of package-lock.json
+    captured_multi_prompt: list[str] = []
+
+    class CaptureMultiLLM:
+        async def generate_complete(self, system_prompt, user_prompt, trailing_rule, **kw):
+            captured_multi_prompt.append(user_prompt)
+            return type(
+                "R",
+                (),
+                {
+                    "text": json.dumps(
+                        {
+                            "what_changed": "Updated [file:src/app.py].",
+                            "stated_why_quote": None,
+                            "cited_files": ["src/app.py"],
+                        }
+                    ),
+                    "prompt_eval_count": 20,
+                    "eval_count": 10,
+                    "cancelled": False,
+                },
+            )()
+
+    tiny_python_first = ProviderProfile(
+        name="tiny", max_diff_chars=360, num_ctx=4096, max_evidence=4, max_concurrent=1
+    )
+    prio_res = await explain_commit(
+        db, bare_dir, shas["multi_file"], CaptureMultiLLM(), tiny_python_first
+    )
+    assert prio_res.mode == "llm"
+    assert "src/app.py" in captured_multi_prompt[0] or "src/helpers.py" in captured_multi_prompt[0]
+    assert any(part["path"] == "package-lock.json" for part in prio_res.unanalyzed_parts)
+
+
+@pytest.mark.asyncio
+async def test_range_and_module_explanations(tmp_path):
+    db, bare_dir, shas = _make_indexed_test_repo(tmp_path)
+    prof = ProviderProfile(
+        name="small", max_diff_chars=6000, num_ctx=4096, max_evidence=6, max_concurrent=1
+    )
+
+    class RangeLLM:
+        async def generate_complete(self, system_prompt, user_prompt, trailing_rule, **kw):
+            return type(
+                "R",
+                (),
+                {
+                    "text": json.dumps(
+                        {
+                            "what_changed": (
+                                f"Divergent changes across [commit:{shas['auth'][:7]}] and "
+                                f"[commit:{shas['main_tip'][:7]}] touching [file:src/auth.py] and [file:src/config.py]."
+                            ),
+                            "stated_why_quotes": [
+                                {"sha": shas["auth"][:7], "quote": "Tokens failed validation during clock skew."},
+                                {"sha": shas["main_tip"], "quote": "Hallucinated rationale not in message"},
+                            ],
+                            "cited_files": ["src/auth.py", "src/config.py", "src/fake.py"],
+                        }
+                    ),
+                    "prompt_eval_count": 60,
+                    "eval_count": 30,
+                    "cancelled": False,
+                },
+            )()
+
+    div_res = await explain_range(db, bare_dir, shas["auth"], shas["main_tip"], RangeLLM(), prof)
+    assert div_res.mode == "llm"
+    assert div_res.stated_why_items == [
+        {"sha": shas["auth"], "quote": "Tokens failed validation during clock skew."}
+    ]
+    assert "src/fake.py" not in div_res.cited_files
+    assert set(div_res.cited_commits) >= {shas["auth"], shas["main_tip"]}
+
+    # Linear range template fallback
+    class OfflineLLM:
+        async def generate_complete(self, *a, **kw):
+            raise LLMUnavailableError("offline")
+
+    lin_res = await explain_range(db, bare_dir, shas["init"], shas["multi_file"], OfflineLLM(), prof)
+    assert lin_res.mode == "template_fallback"
+    assert lin_res.stated_why is None
+    assert "src/retry.py" in lin_res.cited_files
+
+    # Module explanation (LLM + fallback)
+    class ModuleLLM:
+        async def generate_complete(self, system_prompt, user_prompt, trailing_rule, **kw):
+            return type(
+                "R",
+                (),
+                {
+                    "text": json.dumps(
+                        {
+                            "what_changed": "Module src contains [file:src/app.py] and [file:src/util.py].",
+                            "stated_why_quote": "Timeout defaults prevented hang under load.",
+                            "cited_files": ["src/app.py", "src/util.py"],
+                        }
+                    ),
+                    "prompt_eval_count": 40,
+                    "eval_count": 15,
+                    "cancelled": False,
+                },
+            )()
+
+    mod_res = await explain_module(db, bare_dir, "src", "submodule", ModuleLLM(), prof)
+    assert mod_res.mode == "llm"
+    assert "src/app.py" in mod_res.cited_files
+    assert mod_res.stated_why == "Timeout defaults prevented hang under load."
+
+
+@pytest.mark.asyncio
+async def test_fast_paths_never_intercept_why_and_retrieval_only_fallback(tmp_path):
+    db, bare_dir, shas = _make_indexed_test_repo(tmp_path)
+    prof = ProviderProfile(
+        name="small", max_diff_chars=6000, num_ctx=4096, max_evidence=6, max_concurrent=1
+    )
+
+    class OfflineLLM:
+        async def generate_complete(self, *a, **kw):
+            raise LLMUnavailableError("offline")
+
+    # Fast-paths in commit/file/module scopes
+    when_commit = await answer_chat(
+        db, bare_dir, "When was this commit made?", {"type": "commit", "id": shas["retry"]}, [], OfflineLLM(), prof
+    )
+    assert when_commit.mode == "fast_path"
+    assert "2025-02-02" in when_commit.answer
+
+    which_files = await answer_chat(
+        db, bare_dir, "Which files were changed in this commit?", {"type": "commit", "id": shas["multi_file"]}, [], OfflineLLM(), prof
+    )
+    assert which_files.mode == "fast_path"
+    assert "src/app.py" in which_files.answer
+    assert any(c["type"] == "file" and c["ref"] == "src/app.py" for c in which_files.citations)
+
+    who_file = await answer_chat(
+        db, bare_dir, "Who changed this file?", {"type": "file", "id": "src/retry.py"}, [], OfflineLLM(), prof
+    )
+    assert who_file.mode == "fast_path"
+    assert "Bob Engineer" in who_file.answer
+
+    # "why" question must NEVER be fast-pathed even in commit scope
+    why_commit = await answer_chat(
+        db, bare_dir, "Why was this commit made and who changed it?", {"type": "commit", "id": shas["main_tip"]}, [], OfflineLLM(), prof
+    )
+    assert why_commit.mode == "retrieval_only"
+    assert any(c["ref"] == shas["main_tip"] for c in why_commit.citations)
+
+    # Synonym expansion (login/jwt -> auth) + retrieval_only fallback
+    syn_res = await answer_chat(
+        db, bare_dir, "How does login jwt session work?", {"type": "repo"}, [], OfflineLLM(), prof
+    )
+    assert syn_res.mode == "retrieval_only"
+    assert len(syn_res.evidence) >= 1
+
+    # Citation validator strips hallucinated out-of-packet refs
+    class HallucinatingLLM:
+        async def generate_complete(self, *a, **kw):
+            return type(
+                "R",
+                (),
+                {
+                    "text": (
+                        f"Updated in [commit:{shas['retry']}] and fake [commit:deadbeef1234] "
+                        "touching [file:src/retry.py] and [file:src/secret.py]."
+                    ),
+                    "prompt_eval_count": 30,
+                    "eval_count": 15,
+                    "cancelled": False,
+                },
+            )()
+
+    stripped_res = await answer_chat(
+        db, bare_dir, "When was retry added?", {"type": "repo"}, [], HallucinatingLLM(), prof
+    )
+    assert stripped_res.mode == "llm"
+    assert "deadbeef1234" not in stripped_res.answer
+    assert "src/secret.py" not in stripped_res.answer
+    assert set(stripped_res.stripped_unverified) == {"commit:deadbeef1234", "file:src/secret.py"}
+
+
+def test_http_explain_chat_stream_and_dynamic_settings(tmp_path: Path):
+    work = tmp_path / "sample_http"
+    shas = _init_sample_work_repo(work)
+
+    recorded_models: list[str] = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen2.5-coder:3b"}]})
+        if request.url.path == "/api/chat":
+            payload = json.loads(request.content.decode("utf-8"))
+            recorded_models.append(payload["model"])
+            fmt = payload.get("format")
+            if fmt == "json":
+                content = json.dumps(
+                    {
+                        "what_changed": f"Modified [file:src/retry.py] in [commit:{shas['retry'][:7]}].",
+                        "stated_why_quote": None,
+                        "cited_files": ["src/retry.py"],
+                    }
+                )
+            else:
+                content = f"The retry helper was added in [commit:{shas['retry']}] at [file:src/retry.py]."
+            ndjson = (
+                json.dumps({"message": {"content": content[:25]}, "done": False}) + "\n"
+                + json.dumps(
+                    {
+                        "message": {"content": content[25:]},
+                        "done": True,
+                        "prompt_eval_count": 42,
+                        "eval_count": 12,
+                    }
+                )
+                + "\n"
+            )
+            return httpx.Response(200, text=ndjson)
+        return httpx.Response(404, json={"error": "not found"})
+
+    app = create_app(Settings(data_dir=tmp_path / "data", llm_model="qwen2.5-coder:3b"))
+    app.state.llm_transport = httpx.MockTransport(mock_handler)
+    repo_id = app.state.ingestion_manager.ingest_local_bare_sync(work)
+    client = TestClient(app)
+
+    # 1. Explain commit endpoint
+    c_res = client.post(f"/api/repos/{repo_id}/commits/{shas['retry']}/explain")
+    assert c_res.status_code == 200
+    c_body = c_res.json()
+    assert c_body["mode"] == "llm"
+    assert "src/retry.py" in c_body["cited_files"]
+    assert recorded_models[-1] == "qwen2.5-coder:3b"
+
+    # 2. Update settings dynamically via PUT /api/settings/llm and verify immediate pickup
+    put_res = client.put("/api/settings/llm", json={"llm_model": "qwen2.5-coder:14b"})
+    assert put_res.status_code == 200
+
+    # 3. Explain range endpoint (should use new model)
+    r_res = client.post(
+        f"/api/repos/{repo_id}/ranges/explain",
+        json={"start": shas["init"], "end": shas["multi_file"]},
+    )
+    assert r_res.status_code == 200
+    assert r_res.json()["mode"] == "llm"
+    assert recorded_models[-1] == "qwen2.5-coder:14b"
+
+    # 4. Explain module endpoint (including slash in module_id)
+    m_res = client.post(f"/api/repos/{repo_id}/modules/src/sub/explain?granularity=submodule")
+    assert m_res.status_code == 200
+    assert m_res.json()["mode"] == "llm"
+
+    # 5. Chat JSON endpoint
+    chat_res = client.post(
+        f"/api/repos/{repo_id}/chat",
+        json={"question": "When was retry added?", "scope": {"type": "repo"}, "history": []},
+    )
+    assert chat_res.status_code == 200
+    chat_body = chat_res.json()
+    assert chat_body["mode"] == "llm"
+    assert any(c["ref"] == shas["retry"] for c in chat_body["citations"])
+
+    # 6. Chat SSE stream endpoint
+    stream_res = client.post(
+        f"/api/repos/{repo_id}/chat/stream",
+        json={"question": "When was retry added?", "scope": {"type": "repo"}, "history": []},
+    )
+    assert stream_res.status_code == 200
+    events = _parse_sse_events(stream_res.text)
+    event_types = [ev["type"] for ev in events]
+    assert "meta" in event_types
+    assert "token" in event_types
+    assert event_types[-1] == "done"
+    done_ev = events[-1]
+    assert done_ev["mode"] == "llm"
+    assert any(c["ref"] == shas["retry"] for c in done_ev["citations"])
+
+    # 7. Chat SSE stream retrieval_only fallback when Ollama is unreachable
+    app.state.llm_transport = httpx.MockTransport(
+        lambda req: (_ for _ in ()).throw(httpx.ConnectError("unreachable"))
+    )
+    offline_stream = client.post(
+        f"/api/repos/{repo_id}/chat/stream",
+        json={"question": "When was retry added?", "scope": {"type": "repo"}, "history": []},
+    )
+    assert offline_stream.status_code == 200
+    offline_events = _parse_sse_events(offline_stream.text)
+    assert offline_events[-1]["mode"] == "retrieval_only"
+    assert any(c["ref"] == shas["retry"] for c in offline_events[-1]["citations"])
+
+
+@pytest.mark.asyncio
+async def test_module_dependency_fast_paths_and_range_fast_paths(tmp_path):
+    db, bare_dir, shas = _make_indexed_test_repo(tmp_path)
+    prof = ProviderProfile(
+        name="small", max_diff_chars=6000, num_ctx=4096, max_evidence=6, max_concurrent=1
+    )
+
+    class OfflineLLM:
+        async def generate_complete(self, *a, **kw):
+            raise LLMUnavailableError("offline")
+
+    deps = await answer_chat(
+        db,
+        bare_dir,
+        "What does this module depend on?",
+        {"type": "module", "id": "src/sub", "granularity": "submodule"},
+        [],
+        OfflineLLM(),
+        prof,
+    )
+    assert deps.mode == "fast_path"
+    assert "src" in deps.answer
+
+    dependents = await answer_chat(
+        db,
+        bare_dir,
+        "What depends on this module?",
+        {"type": "module", "id": "src", "granularity": "submodule"},
+        [],
+        OfflineLLM(),
+        prof,
+    )
+    assert dependents.mode == "fast_path"
+    assert "src/sub" in dependents.answer
+
+    range_who = await answer_chat(
+        db,
+        bare_dir,
+        "Who contributed to this range?",
+        {"type": "range", "start": shas["init"], "end": shas["multi_file"]},
+        [],
+        OfflineLLM(),
+        prof,
+    )
+    assert range_who.mode == "fast_path"
+    assert "Bob Engineer" in range_who.answer
+
+    range_files = await answer_chat(
+        db,
+        bare_dir,
+        "Which files changed in this range?",
+        {"type": "range", "start": shas["init"], "end": shas["multi_file"]},
+        [],
+        OfflineLLM(),
+        prof,
+    )
+    assert range_files.mode == "fast_path"
+    assert "src/retry.py" in range_files.answer

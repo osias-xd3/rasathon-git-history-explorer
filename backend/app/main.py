@@ -14,7 +14,7 @@ import uvicorn
 
 from app.config import Settings
 from app.ingestion.pipeline import IngestionManager
-from app.routers import dependencies, graph, repos
+from app.routers import chat, dependencies, explanations, graph, repos
 from app.routers import settings as settings_router
 
 
@@ -86,6 +86,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     fastapi_app.include_router(graph.router)
     fastapi_app.include_router(dependencies.router)
     fastapi_app.include_router(settings_router.router)
+    fastapi_app.include_router(explanations.router)
+    fastapi_app.include_router(chat.router)
 
     if active_settings.frontend_dist_dir is not None:
         _mount_frontend_spa(fastapi_app, active_settings.frontend_dist_dir)

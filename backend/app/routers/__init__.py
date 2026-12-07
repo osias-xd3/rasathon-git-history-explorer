@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import Depends, HTTPException, Request
 
+from app.ai.llm_client import LLMClient
 from app.config import Settings
 from app.ingestion.pipeline import IngestionManager, RepoNotFoundError
 from app.storage.db import RepoDatabase
@@ -12,6 +13,15 @@ from app.storage.db import RepoDatabase
 def get_settings(request: Request) -> Settings:
     """Return active runtime Settings from FastAPI application state."""
     return request.app.state.settings
+
+
+def get_llm_client(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> LLMClient:
+    """Build an LLMClient bound to the current runtime Settings (and optional test transport)."""
+    transport = getattr(request.app.state, "llm_transport", None)
+    return LLMClient(settings, transport=transport)
 
 
 def get_ingestion_manager(request: Request) -> IngestionManager:
