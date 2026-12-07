@@ -1,6 +1,9 @@
 import type {
   ChatHistoryMessage,
   ChatResponse,
+  ChatStreamDoneEvent,
+  ChatStreamEvent,
+  ChatStreamMetaEvent,
   CommitDetail,
   CommitListFilters,
   CommitListResponse,
@@ -200,6 +203,7 @@ export async function explainModule(
   moduleId: string,
   granularity: DependencyGranularity = "submodule",
   force = false,
+  signal?: AbortSignal,
 ): Promise<ExplanationResult> {
   const encodedPath = moduleId
     .split("/")
@@ -210,6 +214,7 @@ export async function explainModule(
     {
       method: "POST",
       body: JSON.stringify({ granularity, force }),
+      signal,
     },
   );
 }
@@ -217,10 +222,12 @@ export async function explainModule(
 export async function getDependencies(
   repoId: string,
   granularity: DependencyGranularity = "submodule",
+  signal?: AbortSignal,
 ): Promise<DependencyGraphResponse> {
   const params = new URLSearchParams({ granularity });
   return requestJson<DependencyGraphResponse>(
     `/api/repos/${encodeURIComponent(repoId)}/dependencies?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -237,17 +244,141 @@ export async function updateLLMSettings(
   });
 }
 
+function serializeScopeForApi(scope: ExplorerScope): Record<string, unknown> {
+  switch (scope.type) {
+    case "repo":
+      return { type: "repo" };
+    case "commit":
+      return { type: "commit", id: scope.sha, sha: scope.sha };
+    case "range":
+      return {
+        type: "range",
+        id: `${scope.start}..${scope.end}`,
+        start: scope.start,
+        end: scope.end,
+      };
+    case "file":
+      return { type: "file", id: scope.path, path: scope.path };
+    case "module":
+      return {
+        type: "module",
+        id: scope.moduleId,
+        granularity: scope.granularity ?? "submodule",
+      };
+  }
+}
+
 export async function askChat(
   repoId: string,
   question: string,
   scope: ExplorerScope = { type: "repo" },
   history: ChatHistoryMessage[] = [],
+  signal?: AbortSignal,
 ): Promise<ChatResponse> {
   return requestJson<ChatResponse>(
     `/api/repos/${encodeURIComponent(repoId)}/chat`,
     {
       method: "POST",
-      body: JSON.stringify({ question, scope, history }),
+      body: JSON.stringify({
+        question,
+        scope: serializeScopeForApi(scope),
+        history,
+      }),
+      signal,
     },
   );
+}
+
+export interface ChatStreamHandlers {
+  onMeta?: (event: ChatStreamMetaEvent) => void;
+  onToken?: (delta: string) => void;
+  onDone?: (event: ChatStreamDoneEvent) => void;
+}
+
+export async function streamChat(
+  repoId: string,
+  question: string,
+  scope: ExplorerScope = { type: "repo" },
+  history: ChatHistoryMessage[] = [],
+  handlers: ChatStreamHandlers = {},
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(
+    `/api/repos/${encodeURIComponent(repoId)}/chat/stream`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question,
+        scope: serializeScopeForApi(scope),
+        history,
+      }),
+      signal,
+    },
+  );
+
+  if (!response.ok) {
+    let detail = `Request failed (${response.status})`;
+    try {
+      const data = (await response.json()) as { detail?: unknown };
+      if (typeof data.detail === "string") {
+        detail = data.detail;
+      } else if (data.detail !== undefined) {
+        detail = JSON.stringify(data.detail);
+      }
+    } catch {
+      const text = await response.text().catch(() => "");
+      if (text) detail = text;
+    }
+    throw new ApiError(detail, response.status);
+  }
+
+  if (!response.body) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const dispatchFrame = (frame: string) => {
+    const dataLines = frame
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart());
+    if (dataLines.length === 0) return;
+
+    const payload = dataLines.join("\n").trim();
+    if (!payload) return;
+
+    const event = JSON.parse(payload) as ChatStreamEvent;
+    if (event.type === "meta") {
+      handlers.onMeta?.(event);
+    } else if (event.type === "token") {
+      handlers.onToken?.(event.delta);
+    } else if (event.type === "done") {
+      handlers.onDone?.(event);
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let match: RegExpExecArray | null;
+    const separator = /\r?\n\r?\n/;
+    while ((match = separator.exec(buffer)) !== null) {
+      const frame = buffer.slice(0, match.index);
+      buffer = buffer.slice(match.index + match[0].length);
+      if (frame.trim()) {
+        dispatchFrame(frame);
+      }
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    dispatchFrame(buffer);
+  }
 }

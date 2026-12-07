@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BookOpen,
@@ -6,19 +6,24 @@ import {
   History,
   MessageSquare,
   Network,
-  X,
 } from "lucide-react";
 import * as api from "./api/client";
+import { ChatbotDrawer } from "./components/ChatbotDrawer";
 import { CommitInspector } from "./components/CommitInspector";
 import { CommitMetroGraph } from "./components/CommitMetroGraph";
+import { DependencyMap } from "./components/DependencyMap";
+import { ModuleInspector } from "./components/ModuleInspector";
 import { RepoIngestionBar } from "./components/RepoIngestionBar";
 import { SettingsPopover } from "./components/SettingsPopover";
 import type {
   AuthorFacet,
   BranchInfo,
+  ChatMessage,
   CommitDetail,
   CommitListFilters,
   CommitSummary,
+  DependencyGranularity,
+  DependencyGraphResponse,
   ExplanationResult,
   ExplorerScope,
   IngestionProgressEvent,
@@ -89,6 +94,22 @@ export function App() {
   const [explanationLoading, setExplanationLoading] = useState(false);
   const [explanationError, setExplanationError] = useState<string | null>(null);
 
+  const [dependencyGranularity, setDependencyGranularity] =
+    useState<DependencyGranularity>("submodule");
+  const [dependencyGraph, setDependencyGraph] =
+    useState<DependencyGraphResponse | null>(null);
+  const [dependencyLoading, setDependencyLoading] = useState(false);
+  const [dependencyError, setDependencyError] = useState<string | null>(null);
+  const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
+  const [moduleExplanation, setModuleExplanation] =
+    useState<ExplanationResult | null>(null);
+  const [moduleExplanationLoading, setModuleExplanationLoading] = useState(false);
+  const [moduleExplanationError, setModuleExplanationError] = useState<
+    string | null
+  >(null);
+
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+
   const sseCleanupRef = useRef<(() => void) | null>(null);
   const activeRepoIdRef = useRef<string | null>(null);
   const repoSwitchSeqRef = useRef(0);
@@ -99,6 +120,10 @@ export function App() {
   const selectionAbortRef = useRef<AbortController | null>(null);
   const explanationSeqRef = useRef(0);
   const explanationAbortRef = useRef<AbortController | null>(null);
+  const dependenciesSeqRef = useRef(0);
+  const dependenciesAbortRef = useRef<AbortController | null>(null);
+  const moduleExplanationSeqRef = useRef(0);
+  const moduleExplanationAbortRef = useRef<AbortController | null>(null);
 
   const abortInFlightRepoWork = useCallback(() => {
     repoSwitchSeqRef.current += 1;
@@ -116,6 +141,14 @@ export function App() {
     explanationSeqRef.current += 1;
     explanationAbortRef.current?.abort();
     explanationAbortRef.current = null;
+
+    dependenciesSeqRef.current += 1;
+    dependenciesAbortRef.current?.abort();
+    dependenciesAbortRef.current = null;
+
+    moduleExplanationSeqRef.current += 1;
+    moduleExplanationAbortRef.current?.abort();
+    moduleExplanationAbortRef.current = null;
   }, []);
 
   const refreshSettings = useCallback(async () => {
@@ -192,6 +225,14 @@ export function App() {
       setExplanation(null);
       setExplanationLoading(false);
       setExplanationError(null);
+      setDependencyGraph(null);
+      setDependencyLoading(false);
+      setDependencyError(null);
+      setSelectedModuleId(null);
+      setModuleExplanation(null);
+      setModuleExplanationLoading(false);
+      setModuleExplanationError(null);
+      setChatMessages([]);
       setIngestionError(null);
       setCommits([]);
       setBranches([]);
@@ -275,6 +316,14 @@ export function App() {
       explanationAbortRef.current?.abort();
       explanationAbortRef.current = null;
 
+      dependenciesSeqRef.current += 1;
+      dependenciesAbortRef.current?.abort();
+      dependenciesAbortRef.current = null;
+
+      moduleExplanationSeqRef.current += 1;
+      moduleExplanationAbortRef.current?.abort();
+      moduleExplanationAbortRef.current = null;
+
       activeRepoIdRef.current = repoId;
       setActiveRepoId(repoId);
       setActiveRepo(null);
@@ -287,6 +336,14 @@ export function App() {
       setExplanation(null);
       setExplanationLoading(false);
       setExplanationError(null);
+      setDependencyGraph(null);
+      setDependencyLoading(false);
+      setDependencyError(null);
+      setSelectedModuleId(null);
+      setModuleExplanation(null);
+      setModuleExplanationLoading(false);
+      setModuleExplanationError(null);
+      setChatMessages([]);
       setCommits([]);
       setBranches([]);
       setAuthors([]);
@@ -356,11 +413,169 @@ export function App() {
         setSelectedRange(null);
         setExplanation(null);
         setExplanationError(null);
+        setDependencyGraph(null);
+        setDependencyLoading(false);
+        setDependencyError(null);
+        setSelectedModuleId(null);
+        setModuleExplanation(null);
+        setModuleExplanationLoading(false);
+        setModuleExplanationError(null);
+        setChatMessages([]);
         setProgress(null);
         setIngestionError(null);
       }
     }
   };
+
+  const loadDependencies = useCallback(
+    async (repoId: string, granularity: DependencyGranularity) => {
+      dependenciesSeqRef.current += 1;
+      const reqId = dependenciesSeqRef.current;
+      dependenciesAbortRef.current?.abort();
+      const controller = new AbortController();
+      dependenciesAbortRef.current = controller;
+
+      setDependencyLoading(true);
+      setDependencyError(null);
+      try {
+        const res = await api.getDependencies(repoId, granularity, controller.signal);
+        if (
+          dependenciesSeqRef.current !== reqId ||
+          activeRepoIdRef.current !== repoId
+        ) {
+          return;
+        }
+        setDependencyGraph(res);
+      } catch (err) {
+        if (isAbortError(err)) return;
+        if (
+          dependenciesSeqRef.current !== reqId ||
+          activeRepoIdRef.current !== repoId
+        ) {
+          return;
+        }
+        setDependencyGraph(null);
+        setDependencyError(
+          err instanceof Error ? err.message : "Failed to load dependencies.",
+        );
+      } finally {
+        if (dependenciesSeqRef.current === reqId) {
+          setDependencyLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleExplainModule = useCallback(
+    async (
+      moduleId: string,
+      granularity: DependencyGranularity,
+      force = false,
+    ) => {
+      const repoId = activeRepoIdRef.current;
+      if (!repoId) return;
+      moduleExplanationSeqRef.current += 1;
+      const reqId = moduleExplanationSeqRef.current;
+      moduleExplanationAbortRef.current?.abort();
+      const controller = new AbortController();
+      moduleExplanationAbortRef.current = controller;
+
+      setModuleExplanationLoading(true);
+      setModuleExplanationError(null);
+      try {
+        const res = await api.explainModule(
+          repoId,
+          moduleId,
+          granularity,
+          force,
+          controller.signal,
+        );
+        if (
+          moduleExplanationSeqRef.current !== reqId ||
+          activeRepoIdRef.current !== repoId
+        ) {
+          return;
+        }
+        setModuleExplanation(res);
+      } catch (err) {
+        if (isAbortError(err)) return;
+        if (
+          moduleExplanationSeqRef.current !== reqId ||
+          activeRepoIdRef.current !== repoId
+        ) {
+          return;
+        }
+        setModuleExplanationError(
+          err instanceof Error ? err.message : "Failed to explain module.",
+        );
+      } finally {
+        if (moduleExplanationSeqRef.current === reqId) {
+          setModuleExplanationLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleSelectModule = useCallback(
+    (moduleId: string, granularityOverride?: DependencyGranularity) => {
+      const effectiveGranularity = granularityOverride ?? dependencyGranularity;
+      moduleExplanationSeqRef.current += 1;
+      moduleExplanationAbortRef.current?.abort();
+      moduleExplanationAbortRef.current = null;
+      setModuleExplanationLoading(false);
+      setModuleExplanation(null);
+      setModuleExplanationError(null);
+
+      setSelectedModuleId(moduleId);
+      setActiveScope({
+        type: "module",
+        moduleId,
+        granularity: effectiveGranularity,
+        label: moduleId,
+      });
+      void handleExplainModule(moduleId, effectiveGranularity, false);
+    },
+    [dependencyGranularity, handleExplainModule],
+  );
+
+  const handleGranularityChange = useCallback(
+    (nextGranularity: DependencyGranularity) => {
+      setDependencyGranularity(nextGranularity);
+      setSelectedModuleId(null);
+      moduleExplanationSeqRef.current += 1;
+      moduleExplanationAbortRef.current?.abort();
+      moduleExplanationAbortRef.current = null;
+      setModuleExplanation(null);
+      setModuleExplanationLoading(false);
+      setModuleExplanationError(null);
+      if (activeRepoIdRef.current && activeRepo?.status === "ready") {
+        void loadDependencies(activeRepoIdRef.current, nextGranularity);
+      }
+    },
+    [activeRepo?.status, loadDependencies],
+  );
+
+  useEffect(() => {
+    if (
+      activeTab === "dependencies" &&
+      activeRepoId &&
+      activeRepo?.status === "ready" &&
+      (dependencyGraph === null ||
+        dependencyGraph.repo_id !== activeRepoId ||
+        dependencyGraph.granularity !== dependencyGranularity)
+    ) {
+      void loadDependencies(activeRepoId, dependencyGranularity);
+    }
+  }, [
+    activeRepo?.status,
+    activeRepoId,
+    activeTab,
+    dependencyGranularity,
+    dependencyGraph,
+    loadDependencies,
+  ]);
 
   const handleExplainCommit = useCallback(
     async (sha: string, force = false) => {
@@ -549,10 +764,35 @@ export function App() {
     [activeRepoId, filters, loadCommits],
   );
 
-  const jumpToModule = useCallback((moduleId: string) => {
-    setActiveTab("dependencies");
-    setActiveScope({ type: "module", moduleId, label: moduleId });
-  }, []);
+  const selectedModule = useMemo(
+    () =>
+      dependencyGraph?.modules.find((m) => m.id === selectedModuleId) ?? null,
+    [dependencyGraph, selectedModuleId],
+  );
+
+  const selectedModuleFiles = useMemo(
+    () =>
+      dependencyGraph?.module_files.filter(
+        (f) => f.module_id === selectedModuleId,
+      ) ?? [],
+    [dependencyGraph, selectedModuleId],
+  );
+
+  const selectedModuleOutgoing = useMemo(
+    () =>
+      dependencyGraph?.dependencies.filter(
+        (d) => d.source_module === selectedModuleId,
+      ) ?? [],
+    [dependencyGraph, selectedModuleId],
+  );
+
+  const selectedModuleIncoming = useMemo(
+    () =>
+      dependencyGraph?.dependencies.filter(
+        (d) => d.target_module === selectedModuleId,
+      ) ?? [],
+    [dependencyGraph, selectedModuleId],
+  );
 
   const handleFilterChange = (nextFilters: CommitListFilters) => {
     setFilters(nextFilters);
@@ -699,6 +939,23 @@ export function App() {
               onFilterChange={handleFilterChange}
               onPageChange={handlePageChange}
             />
+          ) : activeTab === "dependencies" ? (
+            <DependencyMap
+              key={`${activeRepoId ?? "none"}-${dependencyGranularity}`}
+              graph={dependencyGraph}
+              granularity={dependencyGranularity}
+              selectedModuleId={selectedModuleId}
+              loading={dependencyLoading}
+              error={dependencyError}
+              onGranularityChange={handleGranularityChange}
+              onSelectModule={(moduleId) => handleSelectModule(moduleId)}
+              onSelectFile={jumpToFile}
+              onRetry={() => {
+                if (activeRepoId) {
+                  void loadDependencies(activeRepoId, dependencyGranularity);
+                }
+              }}
+            />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
               <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-5 py-4">
@@ -711,15 +968,6 @@ export function App() {
                   <code className="font-mono text-slate-300">{formatScopeLabel(activeScope)}</code>)
                   and will render interactive visualizations in the upcoming modules.
                 </p>
-                {activeTab === "dependencies" && (
-                  <button
-                    type="button"
-                    onClick={() => jumpToModule("root")}
-                    className="mt-3 rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                  >
-                    Focus root module scope
-                  </button>
-                )}
               </div>
             </div>
           )}
@@ -728,47 +976,58 @@ export function App() {
         {/* Right Inspector & Contextual Chat Drawer */}
         <aside className="flex w-[400px] max-w-[44vw] shrink-0 flex-col border-l border-slate-800 bg-slate-900/40">
           <div className="min-h-0 flex-1 overflow-hidden">
-            <CommitInspector
-              key={activeRepoId ?? "none"}
-              commit={selectedCommit}
-              commitLoading={commitLoading}
-              range={selectedRange}
-              rangeLoading={rangeLoading}
-              explanation={explanation}
-              explanationLoading={explanationLoading}
-              explanationError={explanationError}
-              onSelectCommit={(sha) => void jumpToCommit(sha)}
-              onSelectRange={(start, end) => void handleSelectRange(start, end)}
-              onExplainCommit={(sha, force) => void handleExplainCommit(sha, force)}
-              onExplainRange={(start, end, force) => void handleExplainRange(start, end, force)}
-              onSelectFile={jumpToFile}
-              onAskChatbot={handleAskChatbot}
-            />
+            {activeTab === "dependencies" ? (
+              <ModuleInspector
+                key={activeRepoId ?? "none"}
+                module={selectedModule}
+                granularity={dependencyGranularity}
+                files={selectedModuleFiles}
+                outgoing={selectedModuleOutgoing}
+                incoming={selectedModuleIncoming}
+                explanation={moduleExplanation}
+                explanationLoading={moduleExplanationLoading}
+                explanationError={moduleExplanationError}
+                loading={dependencyLoading && !dependencyGraph}
+                onSelectModule={(moduleId) => handleSelectModule(moduleId)}
+                onExplainModule={(moduleId, gran, force) =>
+                  void handleExplainModule(moduleId, gran, force)
+                }
+                onSelectFile={jumpToFile}
+                onSelectCommit={(sha) => void jumpToCommit(sha)}
+                onAskChatbot={handleAskChatbot}
+              />
+            ) : (
+              <CommitInspector
+                key={activeRepoId ?? "none"}
+                commit={selectedCommit}
+                commitLoading={commitLoading}
+                range={selectedRange}
+                rangeLoading={rangeLoading}
+                explanation={explanation}
+                explanationLoading={explanationLoading}
+                explanationError={explanationError}
+                onSelectCommit={(sha) => void jumpToCommit(sha)}
+                onSelectRange={(start, end) => void handleSelectRange(start, end)}
+                onExplainCommit={(sha, force) => void handleExplainCommit(sha, force)}
+                onExplainRange={(start, end, force) => void handleExplainRange(start, end, force)}
+                onSelectFile={jumpToFile}
+                onAskChatbot={handleAskChatbot}
+              />
+            )}
           </div>
 
           {chatOpen && (
-            <div className="border-t border-slate-800 bg-slate-950 p-3 text-xs">
-              <div className="mb-1.5 flex items-center justify-between">
-                <div className="flex items-center gap-1.5 font-semibold text-sky-300">
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  <span>Scoped Chatbot Drawer</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setChatOpen(false)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                  aria-label="Close chatbot drawer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Scope:{" "}
-                <span className="font-mono text-slate-200">
-                  {formatScopeLabel(activeScope)}
-                </span>
-              </p>
-            </div>
+            <ChatbotDrawer
+              key={activeRepoId ?? "none"}
+              repoId={activeRepoId}
+              scope={activeScope}
+              messages={chatMessages}
+              onMessagesChange={setChatMessages}
+              onJumpCommit={(sha) => void jumpToCommit(sha)}
+              onJumpFile={jumpToFile}
+              onClearScope={() => setActiveScope({ type: "repo" })}
+              onClose={() => setChatOpen(false)}
+            />
           )}
         </aside>
       </main>

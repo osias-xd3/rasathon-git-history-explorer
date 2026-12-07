@@ -131,11 +131,19 @@ export interface ModuleFileInfo {
   symbols: string[];
 }
 
+export interface ModuleImportEvidence {
+  source_file: string;
+  target_file: string;
+  line: number;
+  specifier?: string;
+  statement: string;
+}
+
 export interface ModuleDependencyEdge {
   source_module: string;
   target_module: string;
   weight: number;
-  evidence: Array<Record<string, unknown>>;
+  evidence: ModuleImportEvidence[];
 }
 
 export interface DependencyGraphResponse {
@@ -238,3 +246,37 @@ export interface ChatResponse {
   evidence: Array<Record<string, unknown>>;
   stripped_unverified: string[];
 }
+
+export interface ChatMessage {
+  id?: string;
+  role: "user" | "assistant";
+  content?: string;
+  answer?: string;
+  mode?: "fast_path" | "llm" | "retrieval_only";
+  citations?: ChatCitation[];
+  evidence?: Array<Record<string, unknown>>;
+  stripped_unverified?: string[];
+  streaming?: boolean;
+  cancelled?: boolean;
+  error?: string;
+}
+
+export interface ChatStreamMetaEvent {
+  type: "meta";
+  mode: "fast_path" | "llm" | "retrieval_only";
+  evidence: Array<Record<string, unknown>>;
+}
+
+export interface ChatStreamTokenEvent {
+  type: "token";
+  delta: string;
+}
+
+export interface ChatStreamDoneEvent extends ChatResponse {
+  type: "done";
+}
+
+export type ChatStreamEvent =
+  | ChatStreamMetaEvent
+  | ChatStreamTokenEvent
+  | ChatStreamDoneEvent;
