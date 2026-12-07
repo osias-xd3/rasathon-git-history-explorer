@@ -758,3 +758,192 @@ def persist_git_history(db: RepoDatabase, data: ExtractedRepoData) -> None:
             "INSERT INTO fts_commits (sha, author, subject, body, files) VALUES (?, ?, ?, ?, ?)",
             fts_rows,
         )
+
+
+class InvalidGitRefError(ValueError):
+    """Raised when a user-supplied commit ref or SHA is malformed or unsafe."""
+
+
+class CommitNotFoundError(LookupError):
+    """Raised when a commit ref or SHA cannot be resolved in the repository."""
+
+
+def _resolve_commit_ref(bare_dir: Path, ref: str) -> str:
+    cleaned = ref.strip() if isinstance(ref, str) else ""
+    if (
+        not cleaned
+        or cleaned.startswith("-")
+        or any(ch.isspace() or ord(ch) < 32 for ch in cleaned)
+        or ".." in cleaned
+    ):
+        raise InvalidGitRefError(f"Invalid commit reference: {ref!r}")
+    res = _run_git(bare_dir, ["rev-parse", "--verify", "--quiet", f"{cleaned}^{{commit}}"], check=False)
+    if res.returncode != 0:
+        raise CommitNotFoundError(f"Commit or reference not found: {ref!r}")
+    sha = res.stdout.decode("ascii", errors="replace").strip()
+    if not sha:
+        raise CommitNotFoundError(f"Commit or reference not found: {ref!r}")
+    return sha
+
+
+def _rev_list_shas(bare_dir: Path, spec: str) -> list[str]:
+    res = _run_git(bare_dir, ["rev-list", "--topo-order", spec, "--"])
+    return [line.strip() for line in res.stdout.decode("ascii", errors="replace").splitlines() if line.strip()]
+
+
+def row_to_commit_summary(row: object, parents: list[str]) -> dict:
+    """Convert a SQLite ``commits`` row and ordered parent list into an API summary dict."""
+    return {
+        "sha": row["sha"],
+        "parents": parents,
+        "author_name": row["author_name"],
+        "author_email": row["author_email"],
+        "author_date": row["author_date"],
+        "committer_date": row["committer_date"],
+        "subject": row["subject"],
+        "body": row["body"],
+        "merged_branch_hint": row["merged_branch_hint"],
+        "row_index": row["row_index"],
+        "lane_index": row["lane_index"],
+        "color_index": row["color_index"],
+        "file_count": row["file_count"],
+        "branches": json.loads(row["branches_json"] or "[]"),
+    }
+
+
+def _hydrate_commits(bare_dir: Path, db: RepoDatabase, shas: list[str]) -> list[dict]:
+    """Load commit summaries from SQLite in ``shas`` order, falling back to Git if capped."""
+    if not shas:
+        return []
+
+    by_sha: dict[str, dict] = {}
+    unique_shas = list(dict.fromkeys(shas))
+    with db.connect() as conn:
+        for start_idx in range(0, len(unique_shas), 500):
+            batch = unique_shas[start_idx : start_idx + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"SELECT * FROM commits WHERE sha IN ({placeholders})",
+                batch,
+            ).fetchall()
+            parent_rows = conn.execute(
+                f"""
+                SELECT commit_sha, parent_sha
+                FROM commit_parents
+                WHERE commit_sha IN ({placeholders})
+                ORDER BY commit_sha, parent_order
+                """,
+                batch,
+            ).fetchall()
+            parents_by_sha: dict[str, list[str]] = {}
+            for pr in parent_rows:
+                parents_by_sha.setdefault(pr["commit_sha"], []).append(pr["parent_sha"])
+
+            for row in rows:
+                sha = row["sha"]
+                by_sha[sha] = row_to_commit_summary(row, parents_by_sha.get(sha, []))
+
+    missing = [sha for sha in unique_shas if sha not in by_sha]
+    if missing:
+        default_branch, _ = _list_branches_and_default(bare_dir)
+        fallback_commits = _fetch_commit_records(bare_dir, default_branch, [], missing, True)
+        _, file_counts = _extract_commit_files(bare_dir, fallback_commits)
+        for commit in fallback_commits:
+            sha = commit["sha"]
+            by_sha[sha] = {
+                **commit,
+                "row_index": None,
+                "lane_index": None,
+                "color_index": None,
+                "file_count": file_counts.get(sha, 0),
+                "branches": [],
+            }
+
+    return [by_sha[sha] for sha in shas if sha in by_sha]
+
+
+def _diff_range_files(bare_dir: Path, diff_args: list[str]) -> list[dict]:
+    num_res = _run_git(
+        bare_dir,
+        ["-c", "core.quotePath=false", "diff", "--numstat", "-M", "-z", *diff_args, "--"],
+    )
+    nst_res = _run_git(
+        bare_dir,
+        ["-c", "core.quotePath=false", "diff", "--name-status", "-M", "-z", *diff_args, "--"],
+    )
+    merged = _merge_file_stats(
+        "",
+        _parse_name_status_z(nst_res.stdout),
+        _parse_numstat_z(num_res.stdout),
+    )
+    return sorted(
+        (
+            {
+                "path": item["path"],
+                "old_path": item["old_path"],
+                "status": item["status"],
+                "additions": item["additions"],
+                "deletions": item["deletions"],
+            }
+            for item in merged
+        ),
+        key=lambda item: item["path"],
+    )
+
+
+def resolve_commit_range(bare_dir: Path, db: RepoDatabase, start_sha: str, end_sha: str) -> dict:
+    """Resolve linear or divergent commit range topology and changed file stats."""
+    bare_dir = Path(bare_dir)
+    start = _resolve_commit_ref(bare_dir, start_sha)
+    end = _resolve_commit_ref(bare_dir, end_sha)
+
+    mb_res = _run_git(bare_dir, ["merge-base", start, end], check=False)
+    merge_base: str | None = None
+    if mb_res.returncode == 0:
+        lines = [line.strip() for line in mb_res.stdout.decode("ascii", errors="replace").splitlines() if line.strip()]
+        if lines:
+            merge_base = lines[0]
+
+    if merge_base == start or merge_base == end:
+        ancestor = start if merge_base == start else end
+        descendant = end if merge_base == start else start
+        range_shas = _rev_list_shas(bare_dir, f"{ancestor}..{descendant}") if ancestor != descendant else []
+        commits = _hydrate_commits(bare_dir, db, range_shas)
+        combined_files = _diff_range_files(bare_dir, [ancestor, descendant]) if ancestor != descendant else []
+        return {
+            "mode": "linear",
+            "start_sha": start,
+            "end_sha": end,
+            "merge_base": merge_base,
+            "ancestor": ancestor,
+            "descendant": descendant,
+            "commits": commits,
+            "left_commits": [],
+            "right_commits": [],
+            "combined_files": combined_files,
+        }
+
+    if merge_base is not None:
+        left_shas = _rev_list_shas(bare_dir, f"{merge_base}..{start}")
+        right_shas = _rev_list_shas(bare_dir, f"{merge_base}..{end}")
+        try:
+            combined_files = _diff_range_files(bare_dir, [f"{start}...{end}"])
+        except IngestionError:
+            combined_files = _diff_range_files(bare_dir, [start, end])
+    else:
+        left_shas = _rev_list_shas(bare_dir, start)
+        right_shas = _rev_list_shas(bare_dir, end)
+        combined_files = _diff_range_files(bare_dir, [start, end])
+
+    return {
+        "mode": "divergent",
+        "start_sha": start,
+        "end_sha": end,
+        "merge_base": merge_base,
+        "ancestor": None,
+        "descendant": None,
+        "commits": [],
+        "left_commits": _hydrate_commits(bare_dir, db, left_shas),
+        "right_commits": _hydrate_commits(bare_dir, db, right_shas),
+        "combined_files": combined_files,
+    }
