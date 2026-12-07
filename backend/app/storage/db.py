@@ -1,5 +1,7 @@
 """Per-repository SQLite and FTS5 schema, caching, and search helpers."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -177,24 +179,25 @@ class RepoDatabase:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
 
-    def connect(self) -> sqlite3.Connection:
-        """Open a configured SQLite connection with Row factory and busy timeout."""
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """Yield a configured SQLite connection, committing/rolling back and closing on exit."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def init_schema(self) -> None:
         """Create all repository, analytics, cache, and FTS5 tables if missing."""
-        conn = self.connect()
-        try:
+        with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(_SCHEMA_SQL)
-            conn.commit()
-        finally:
-            conn.close()
 
     def get_ai_cache(
         self,
@@ -205,8 +208,7 @@ class RepoDatabase:
         prompt_version: str,
     ) -> dict[str, Any] | None:
         """Fetch a cached AI payload keyed by target, provider, model, and prompt version."""
-        conn = self.connect()
-        try:
+        with self.connect() as conn:
             row = conn.execute(
                 """
                 SELECT payload_json
@@ -222,8 +224,6 @@ class RepoDatabase:
             if row is None:
                 return None
             return json.loads(row["payload_json"])
-        finally:
-            conn.close()
 
     def set_ai_cache(
         self,
@@ -237,32 +237,28 @@ class RepoDatabase:
         """Store or overwrite an AI response payload in ai_cache."""
         created_at = datetime.now(timezone.utc).isoformat()
         payload_json = json.dumps(payload)
-        conn = self.connect()
-        try:
-            with conn:
-                conn.execute(
-                    """
-                    INSERT INTO ai_cache (
-                        target_type, target_key, provider, model, prompt_version, payload_json, created_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(target_type, target_key, provider, model, prompt_version)
-                    DO UPDATE SET
-                        payload_json = excluded.payload_json,
-                        created_at = excluded.created_at
-                    """,
-                    (
-                        target_type,
-                        target_key,
-                        provider,
-                        model,
-                        prompt_version,
-                        payload_json,
-                        created_at,
-                    ),
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_cache (
+                    target_type, target_key, provider, model, prompt_version, payload_json, created_at
                 )
-        finally:
-            conn.close()
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(target_type, target_key, provider, model, prompt_version)
+                DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    created_at = excluded.created_at
+                """,
+                (
+                    target_type,
+                    target_key,
+                    provider,
+                    model,
+                    prompt_version,
+                    payload_json,
+                    created_at,
+                ),
+            )
 
     def _search_fts(
         self,
@@ -274,8 +270,7 @@ class RepoDatabase:
         fts_query = _sanitize_fts_query(query)
         if fts_query is None or limit <= 0:
             return []
-        conn = self.connect()
-        try:
+        with self.connect() as conn:
             rows = conn.execute(
                 f"""
                 SELECT {columns}, bm25({table}) AS rank
@@ -287,8 +282,6 @@ class RepoDatabase:
                 (fts_query, limit),
             ).fetchall()
             return [dict(row) for row in rows]
-        finally:
-            conn.close()
 
     def search_commits_fts(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         """Search indexed commits using FTS5 BM25 ranking."""

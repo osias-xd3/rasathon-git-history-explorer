@@ -1,4 +1,6 @@
 from pathlib import Path
+import sqlite3
+import pytest
 from app.config import Settings, PROMPT_VERSION
 from app.storage.db import RepoDatabase
 
@@ -80,3 +82,27 @@ def test_schema_has_all_required_tables_and_fts_files_search(repo_db: RepoDataba
     repo_db.set_ai_cache("module", "src/http", "ollama", "qwen2.5-coder:3b", PROMPT_VERSION, {"summary": "v1"})
     repo_db.set_ai_cache("module", "src/http", "ollama", "qwen2.5-coder:3b", PROMPT_VERSION, {"summary": "v2"})
     assert repo_db.get_ai_cache("module", "src/http", "ollama", "qwen2.5-coder:3b", PROMPT_VERSION) == {"summary": "v2"}
+
+
+def test_connect_context_manager_closes_connection_and_rolls_back_on_error(repo_db: RepoDatabase):
+    with repo_db.connect() as conn:
+        conn.execute(
+            "INSERT INTO branches(name, head_sha, is_default) VALUES (?, ?, ?)",
+            ("main", "deadbeef", 1),
+        )
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with repo_db.connect() as conn_err:
+            conn_err.execute(
+                "INSERT INTO branches(name, head_sha, is_default) VALUES (?, ?, ?)",
+                ("feature", "cafebabe", 0),
+            )
+            raise RuntimeError("boom")
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn_err.execute("SELECT 1")
+
+    with repo_db.connect() as check_conn:
+        names = [row["name"] for row in check_conn.execute("SELECT name FROM branches").fetchall()]
+        assert names == ["main"]
