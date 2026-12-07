@@ -615,3 +615,120 @@ def test_ambiguous_sha_prefix_orphan_range_and_oversized_limit(tmp_path: Path, m
         events = _parse_sse_events("".join(sse.iter_text()))
     assert events[-1]["stage"] == "ready"
     assert seen_limits == [250]
+
+
+def test_delete_repo_cancels_worker_before_loop_init_without_running_preflight(
+    tmp_path: Path, monkeypatch
+):
+    data_dir = tmp_path / "data"
+    app = create_app(Settings(data_dir=data_dir))
+    client = TestClient(app)  # Non-lifespan mode exercises the _worker thread fallback
+
+    import app.ingestion.pipeline as pipeline_mod
+
+    worker_entered = threading.Event()
+    allow_worker_continue = threading.Event()
+    preflight_ran = threading.Event()
+    real_new_event_loop = asyncio.new_event_loop
+
+    def gated_new_event_loop():
+        if threading.current_thread().name.startswith("ingest-"):
+            worker_entered.set()
+            allow_worker_continue.wait(timeout=2.0)
+        return real_new_event_loop()
+
+    async def spy_preflight(
+        clone_url: str, timeout_s: float = 15.0, *, allow_local_file_scheme: bool = True
+    ):
+        preflight_ran.set()
+        return {}
+
+    monkeypatch.setattr(pipeline_mod.asyncio, "new_event_loop", gated_new_event_loop)
+    monkeypatch.setattr(pipeline_mod, "preflight_ls_remote", spy_preflight)
+
+    create_res = client.post("/api/repos", json={"url": "https://github.com/acme/startup-race"})
+    assert create_res.status_code == 202
+    repo_id = create_res.json()["repo_id"]
+    assert worker_entered.wait(timeout=2.0)
+
+    release_timer = threading.Timer(0.05, allow_worker_continue.set)
+    release_timer.start()
+    try:
+        del_res = client.delete(f"/api/repos/{repo_id}")
+    finally:
+        allow_worker_continue.set()
+        release_timer.join(timeout=1.0)
+
+    assert del_res.status_code == 200
+    assert not preflight_ran.is_set()
+    assert not (data_dir / "repos" / repo_id).exists()
+    assert not (data_dir / "index" / f"{repo_id}.db").exists()
+
+
+def test_delete_repo_waits_for_inflight_thread_persistence_without_orphaned_db(
+    tmp_path: Path, monkeypatch
+):
+    work = tmp_path / "inflight_src"
+    shas = _init_divergent_sample_repo(work)
+    data_dir = tmp_path / "data"
+    app = create_app(Settings(data_dir=data_dir))
+
+    import app.ingestion.pipeline as pipeline_mod
+
+    real_persist_deps = pipeline_mod.persist_dependencies_and_fts
+    persist_entered = threading.Event()
+    persist_finished = threading.Event()
+    allow_persist_write = threading.Event()
+
+    async def fake_preflight(
+        clone_url: str, timeout_s: float = 15.0, *, allow_local_file_scheme: bool = True
+    ):
+        return {"HEAD": shas["merge"], "refs/heads/main": shas["merge"]}
+
+    async def fake_clone(
+        clone_url: str,
+        dest_dir: Path,
+        max_size_mb: int,
+        progress_cb=None,
+        *,
+        allow_local_file_scheme: bool = True,
+    ):
+        return await bare_clone_with_watchdog(
+            f"file://{work}",
+            dest_dir,
+            max_size_mb=max_size_mb,
+            progress_cb=progress_cb,
+            allow_local_file_scheme=True,
+        )
+
+    def slow_persist_deps(db, maps, blobs):
+        persist_entered.set()
+        allow_persist_write.wait(timeout=2.0)
+        try:
+            real_persist_deps(db, maps, blobs)
+        finally:
+            persist_finished.set()
+
+    monkeypatch.setattr(pipeline_mod, "preflight_ls_remote", fake_preflight)
+    monkeypatch.setattr(pipeline_mod, "bare_clone_with_watchdog", fake_clone)
+    monkeypatch.setattr(pipeline_mod, "persist_dependencies_and_fts", slow_persist_deps)
+
+    with TestClient(app) as client:
+        create_res = client.post("/api/repos", json={"url": "https://github.com/acme/inflight-race"})
+        assert create_res.status_code == 202
+        repo_id = create_res.json()["repo_id"]
+        assert persist_entered.wait(timeout=5.0)
+
+        release_timer = threading.Timer(0.15, allow_persist_write.set)
+        release_timer.start()
+        try:
+            del_res = client.delete(f"/api/repos/{repo_id}")
+        finally:
+            allow_persist_write.set()
+            release_timer.join(timeout=1.0)
+
+        assert persist_finished.wait(timeout=2.0)
+        assert del_res.status_code == 200
+        assert not (data_dir / "repos" / repo_id).exists()
+        for suffix in ("", "-wal", "-shm"):
+            assert not (data_dir / "index" / f"{repo_id}.db{suffix}").exists()

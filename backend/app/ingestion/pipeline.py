@@ -1,7 +1,7 @@
 """Asynchronous repository ingestion orchestrator, progress streaming, and lifecycle manager."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from datetime import datetime, timezone
 import json
@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import threading
-from typing import Any
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from app.analysis.dependency_mapper import (
@@ -37,6 +37,7 @@ from app.storage.db import RepoDatabase
 
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _TERMINAL_STAGES = frozenset({"ready", "error"})
+_T = TypeVar("_T")
 
 
 class RepoNotFoundError(LookupError):
@@ -55,6 +56,7 @@ class _JobState:
         self.task: asyncio.Task[None] | None = None
         self.thread: threading.Thread | None = None
         self.thread_loop: asyncio.AbstractEventLoop | None = None
+        self.active_thread_done: threading.Event | None = None
 
 
 def _now_iso() -> str:
@@ -105,6 +107,7 @@ def _extract_and_persist_git(
     db: RepoDatabase,
     bare_dir: Path,
     settings: Settings,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> ExtractedRepoData:
     extracted = extract_git_history(
         bare_dir,
@@ -112,6 +115,8 @@ def _extract_and_persist_git(
         max_commits_per_branch=settings.max_commits_per_branch,
         max_total_commits=settings.max_total_commits,
     )
+    if is_cancelled is not None and is_cancelled():
+        return extracted
     persist_git_history(db, extracted)
     return extracted
 
@@ -288,6 +293,61 @@ def _notify_job_done(job: _JobState) -> None:
             sub_loop.call_soon_threadsafe(queue.put_nowait, None)
 
 
+def _ensure_not_cancelled(job: _JobState) -> None:
+    if job.cancel_requested:
+        raise asyncio.CancelledError()
+
+
+async def _run_in_tracked_thread(
+    job: _JobState,
+    fn: Callable[..., _T],
+    *args: Any,
+) -> _T:
+    """Run ``fn(*args)`` in a tracked daemon thread and wait for completion on cancel."""
+    loop = asyncio.get_running_loop()
+    result_fut: asyncio.Future[_T] = loop.create_future()
+    done_event = threading.Event()
+
+    def _runner() -> None:
+        try:
+            if job.cancel_requested:
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(
+                        lambda: result_fut.done() or result_fut.cancel()
+                    )
+                return
+            val = fn(*args)
+        except BaseException as exc:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(
+                    lambda e=exc: result_fut.done() or result_fut.set_exception(e)
+                )
+        else:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(
+                    lambda v=val: result_fut.done() or result_fut.set_result(v)
+                )
+        finally:
+            done_event.set()
+            with job.lock:
+                if job.active_thread_done is done_event:
+                    job.active_thread_done = None
+
+    with job.lock:
+        if job.cancel_requested:
+            raise asyncio.CancelledError()
+        job.active_thread_done = done_event
+        thread = threading.Thread(target=_runner, name="ingest-step", daemon=True)
+        thread.start()
+
+    try:
+        return await result_fut
+    except asyncio.CancelledError:
+        if not done_event.is_set():
+            await asyncio.to_thread(done_event.wait)
+        raise
+
+
 class IngestionManager:
     """Manages bare-clone ingestion jobs, progress streams, and per-repo SQLite stores."""
 
@@ -383,31 +443,36 @@ class IngestionManager:
             and not self._lifespan_loop.is_closed()
             and running_loop is self._lifespan_loop
         ):
-            job.task = self._lifespan_loop.create_task(
-                self._run_ingestion(
-                    repo_id=repo_id,
-                    clone_url=normalized.clone_url,
-                    max_size_mb=max_size_mb,
-                    job=job,
-                    db=db,
-                )
-            )
+            with job.lock:
+                if not job.cancel_requested:
+                    job.task = self._lifespan_loop.create_task(
+                        self._run_ingestion(
+                            repo_id=repo_id,
+                            clone_url=normalized.clone_url,
+                            max_size_mb=max_size_mb,
+                            job=job,
+                            db=db,
+                        )
+                    )
         else:
             # Bare TestClient requests without lifespan close their portal loop per request,
             # so run background ingestion on a dedicated worker loop when no lifespan loop is bound.
             def _worker() -> None:
                 worker_loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(worker_loop)
-                task = worker_loop.create_task(
-                    self._run_ingestion(
-                        repo_id=repo_id,
-                        clone_url=normalized.clone_url,
-                        max_size_mb=max_size_mb,
-                        job=job,
-                        db=db,
-                    )
-                )
                 with job.lock:
+                    if job.cancel_requested:
+                        worker_loop.close()
+                        return
+                    task = worker_loop.create_task(
+                        self._run_ingestion(
+                            repo_id=repo_id,
+                            clone_url=normalized.clone_url,
+                            max_size_mb=max_size_mb,
+                            job=job,
+                            db=db,
+                        )
+                    )
                     job.thread_loop = worker_loop
                     job.task = task
                 try:
@@ -415,11 +480,14 @@ class IngestionManager:
                 except asyncio.CancelledError:
                     pass
                 finally:
+                    with job.lock:
+                        job.thread_loop = None
                     worker_loop.close()
 
             thread = threading.Thread(target=_worker, name=f"ingest-{repo_id}", daemon=True)
-            job.thread = thread
-            thread.start()
+            with job.lock:
+                job.thread = thread
+                thread.start()
 
         return repo_id
 
@@ -436,8 +504,9 @@ class IngestionManager:
         repo_status: str | None = None,
         persist_db: bool = True,
     ) -> None:
-        if job.cancel_requested:
-            return
+        with job.lock:
+            if job.cancel_requested:
+                return
         if persist_db:
             _upsert_job_status(
                 db,
@@ -456,6 +525,8 @@ class IngestionManager:
             "error_code": error_code,
         }
         with job.lock:
+            if job.cancel_requested:
+                return
             job.events.append(event)
             if stage in _TERMINAL_STAGES:
                 job.done = True
@@ -474,7 +545,9 @@ class IngestionManager:
     ) -> None:
         bare_dir = self.get_bare_dir(repo_id)
         try:
+            _ensure_not_cancelled(job)
             await preflight_ls_remote(clone_url, allow_local_file_scheme=False)
+            _ensure_not_cancelled(job)
 
             self._publish_stage(
                 job,
@@ -511,6 +584,7 @@ class IngestionManager:
                 progress_cb=on_clone_progress,
                 allow_local_file_scheme=False,
             )
+            _ensure_not_cancelled(job)
 
             self._publish_stage(
                 job,
@@ -521,9 +595,15 @@ class IngestionManager:
                 detail="Extracting multi-branch commit DAG, merge diffs, and lanes...",
                 repo_status="extracting_git_history",
             )
-            extracted = await asyncio.to_thread(
-                _extract_and_persist_git, db, bare_dir, self.settings
+            extracted = await _run_in_tracked_thread(
+                job,
+                _extract_and_persist_git,
+                db,
+                bare_dir,
+                self.settings,
+                lambda: job.cancel_requested,
             )
+            _ensure_not_cancelled(job)
 
             self._publish_stage(
                 job,
@@ -534,9 +614,10 @@ class IngestionManager:
                 detail="Analyzing source imports and module dependencies...",
                 repo_status="mapping_dependencies",
             )
-            maps, blobs = await asyncio.to_thread(
-                _map_repo_dependencies, bare_dir, extracted.default_branch
+            maps, blobs = await _run_in_tracked_thread(
+                job, _map_repo_dependencies, bare_dir, extracted.default_branch
             )
+            _ensure_not_cancelled(job)
 
             self._publish_stage(
                 job,
@@ -547,7 +628,8 @@ class IngestionManager:
                 detail="Computing code health and evolution metrics...",
                 repo_status="computing_insights",
             )
-            await asyncio.to_thread(_compute_insights, db, bare_dir)
+            await _run_in_tracked_thread(job, _compute_insights, db, bare_dir)
+            _ensure_not_cancelled(job)
 
             self._publish_stage(
                 job,
@@ -558,7 +640,10 @@ class IngestionManager:
                 detail="Indexing dependency graph and search tables...",
                 repo_status="indexing_search",
             )
-            await asyncio.to_thread(persist_dependencies_and_fts, db, maps, blobs)
+            await _run_in_tracked_thread(
+                job, persist_dependencies_and_fts, db, maps, blobs
+            )
+            _ensure_not_cancelled(job)
 
             limits_applied = list(extracted.limits_applied)
             default_limit_bytes = self.settings.max_repo_size_mb * 1024 * 1024
@@ -568,7 +653,8 @@ class IngestionManager:
                     f"{self.settings.max_repo_size_mb} MB default cap)."
                 )
 
-            await asyncio.to_thread(
+            await _run_in_tracked_thread(
+                job,
                 _finalize_repo_ready,
                 db,
                 repo_id,
@@ -576,6 +662,7 @@ class IngestionManager:
                 bare_size_bytes,
                 limits_applied,
             )
+            _ensure_not_cancelled(job)
             self._publish_stage(
                 job,
                 db,
@@ -733,20 +820,26 @@ class IngestionManager:
         return summary
 
     async def _cancel_job(self, job: _JobState) -> None:
-        job.cancel_requested = True
         with job.lock:
+            job.cancel_requested = True
             thread = job.thread
             thread_loop = job.thread_loop
             task = job.task
+            active_done = job.active_thread_done
 
         if thread is not None:
             if thread_loop is not None and not thread_loop.is_closed() and task is not None:
                 with suppress(RuntimeError):
                     thread_loop.call_soon_threadsafe(task.cancel)
-            await asyncio.to_thread(thread.join, 5.0)
+            await asyncio.to_thread(thread.join)
         elif task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+        with job.lock:
+            remaining_done = job.active_thread_done or active_done
+        if remaining_done is not None and not remaining_done.is_set():
+            await asyncio.to_thread(remaining_done.wait)
 
         _notify_job_done(job)
 
