@@ -96,7 +96,7 @@ def _init_sample_work_repo(work: Path) -> dict[str, str]:
     # Feature branch with explicit rationale in commit message
     _git(work, "checkout", "-b", "feat/auth")
     (work / "src" / "auth.py").write_text(
-        "def verify_jwt_token(token: str) -> bool:\n"
+        "def verifyJwtToken(token: str) -> bool:\n"
         "    return bool(token and token.startswith('Bearer '))\n"
     )
     _git(work, "add", ".")
@@ -114,12 +114,16 @@ def _init_sample_work_repo(work: Path) -> dict[str, str]:
     )
     auth_sha = _git(work, "rev-parse", "HEAD")
 
-    # Advance main so feat/auth and main are divergent
+    # Dotfile workflow + large single-file commit for budget & dotfile tests
     _git(work, "checkout", "main")
+    (work / ".github").mkdir()
+    (work / ".github" / "workflows").mkdir()
+    (work / ".github" / "workflows" / "ci.yml").write_text("name: CI\non: [push]\n")
     (work / "src" / "sub").mkdir()
     (work / "src" / "sub" / "__init__.py").write_text("")
+    large_body = "\n".join(f"def step_{i}(): return {i}" for i in range(90))
     (work / "src" / "sub" / "worker.py").write_text(
-        "from src.util import ok\n\ndef run_worker():\n    return ok()\n"
+        f"from src.util import ok\n\ndef run_worker():\n    return ok()\n\n{large_body}\n"
     )
     (work / "src" / "config.py").write_text(
         "from src.util import ok\n\nDEFAULT_TIMEOUT = 5\n\ndef check_ready():\n    return ok()\n"
@@ -655,3 +659,178 @@ async def test_module_dependency_fast_paths_and_range_fast_paths(tmp_path):
     )
     assert range_files.mode == "fast_path"
     assert "src/retry.py" in range_files.answer
+
+
+@pytest.mark.asyncio
+async def test_review_fixes_regression_suite(tmp_path, monkeypatch):
+    import subprocess as sp
+    import app.ai.grounding as grounding_mod
+
+    db, bare_dir, shas = _make_indexed_test_repo(tmp_path)
+    prof = ProviderProfile(
+        name="small", max_diff_chars=6000, num_ctx=4096, max_evidence=6, max_concurrent=1
+    )
+
+    # (a) LLM what_changed containing ONLY unverified citations must NEVER leak raw hallucinated text
+    class OnlyFakeCitationsLLM:
+        async def generate_complete(self, *a, **kw):
+            return type(
+                "R",
+                (),
+                {
+                    "text": json.dumps(
+                        {
+                            "what_changed": "[commit:deadbeef1234] [file:secret/leak.py]",
+                            "stated_why_quote": None,
+                            "cited_files": ["secret/leak.py"],
+                        }
+                    ),
+                    "prompt_eval_count": 10,
+                    "eval_count": 5,
+                    "cancelled": False,
+                },
+            )()
+
+    res_commit = await explain_commit(db, bare_dir, shas["retry"], OnlyFakeCitationsLLM(), prof)
+    assert "deadbeef1234" not in res_commit.what_changed
+    assert "secret/leak.py" not in res_commit.what_changed
+    assert res_commit.what_changed
+
+    res_range = await explain_range(
+        db, bare_dir, shas["init"], shas["multi_file"], OnlyFakeCitationsLLM(), prof
+    )
+    assert "deadbeef1234" not in res_range.what_changed
+    assert "secret/leak.py" not in res_range.what_changed
+    assert res_range.what_changed
+
+    res_mod_fake = await explain_module(db, bare_dir, "src", "submodule", OnlyFakeCitationsLLM(), prof)
+    assert "deadbeef1234" not in res_mod_fake.what_changed
+    assert "secret/leak.py" not in res_mod_fake.what_changed
+    assert res_mod_fake.what_changed
+
+    # (b) explain_module rejects cross-commit span quotes
+    class CrossCommitQuoteLLM:
+        async def generate_complete(self, *a, **kw):
+            return type(
+                "R",
+                (),
+                {
+                    "text": json.dumps(
+                        {
+                            "what_changed": "Updated [file:src/app.py].",
+                            # Spans across end of one commit message and start of another
+                            "stated_why_quote": "Update app wiring and lockfile\n\nAdd runtime config",
+                            "cited_files": ["src/app.py"],
+                        }
+                    ),
+                    "prompt_eval_count": 10,
+                    "eval_count": 5,
+                    "cancelled": False,
+                },
+            )()
+
+    res_mod_span = await explain_module(
+        db, bare_dir, "src", "submodule", CrossCommitQuoteLLM(), prof, force=True
+    )
+    assert res_mod_span.stated_why is None
+    assert res_mod_span.stated_why_items == []
+
+    # (c) camelCase pickaxe finds verifyJwtToken without case-mismatch failure
+    class EchoLLM:
+        async def generate_complete(self, *a, **kw):
+            return type(
+                "R",
+                (),
+                {
+                    "text": f"Added in [commit:{shas['auth']}] at [file:src/auth.py].",
+                    "prompt_eval_count": 20,
+                    "eval_count": 10,
+                    "cancelled": False,
+                },
+            )()
+
+    camel_pickaxe = await answer_chat(
+        db,
+        bare_dir,
+        "When was verifyJwtToken added?",
+        {"type": "repo"},
+        [],
+        EchoLLM(),
+        prof,
+    )
+    assert any(
+        ev["commit_sha"] == shas["auth"] and "pickaxe" in ev.get("source", "")
+        for ev in camel_pickaxe.evidence
+    )
+
+    # (d) dotfile .github/workflows/ci.yml in file-scoped chat must not strip leading dot
+    class OfflineLLM:
+        async def generate_complete(self, *a, **kw):
+            raise LLMUnavailableError("offline")
+
+    dotfile_who = await answer_chat(
+        db,
+        bare_dir,
+        "Who changed this file?",
+        {"type": "file", "id": ".github/workflows/ci.yml"},
+        [],
+        OfflineLLM(),
+        prof,
+    )
+    assert dotfile_who.mode == "fast_path"
+    assert ".github/workflows/ci.yml" in dotfile_who.answer
+    assert any(c["ref"] == ".github/workflows/ci.yml" for c in dotfile_who.citations)
+
+    dotfile_why = await answer_chat(
+        db,
+        bare_dir,
+        "Why was this file changed?",
+        {"type": "file", "id": ".github/workflows/ci.yml"},
+        [],
+        OfflineLLM(),
+        prof,
+    )
+    assert dotfile_why.mode == "retrieval_only"
+    assert any(ev.get("path") == ".github/workflows/ci.yml" for ev in dotfile_why.evidence)
+
+    # (e) _run_git_diff TimeoutExpired degrades cleanly into unanalyzed_parts
+    def raise_timeout(*args, **kwargs):
+        raise sp.TimeoutExpired(cmd="git diff", timeout=10.0)
+
+    monkeypatch.setattr(grounding_mod.subprocess, "run", raise_timeout)
+    timeout_res = await explain_commit(
+        db, bare_dir, shas["multi_file"], OfflineLLM(), prof, force=True
+    )
+    assert timeout_res.mode == "template_fallback"
+    assert any(part["reason"] == "diff_timeout" for part in timeout_res.unanalyzed_parts)
+    monkeypatch.undo()
+
+    # (f) commit-scoped chat preserves >1200 chars within profile.max_diff_chars
+    captured_prompts: list[str] = []
+
+    class CaptureCommitChatLLM:
+        async def generate_complete(self, system_prompt, user_prompt, trailing_rule, **kw):
+            captured_prompts.append(user_prompt)
+            return type(
+                "R",
+                (),
+                {
+                    "text": f"Updated [file:src/sub/worker.py] in [commit:{shas['main_tip']}].",
+                    "prompt_eval_count": 30,
+                    "eval_count": 10,
+                    "cancelled": False,
+                },
+            )()
+
+    commit_why = await answer_chat(
+        db,
+        bare_dir,
+        "Why was this commit changed?",
+        {"type": "commit", "id": shas["main_tip"]},
+        [],
+        CaptureCommitChatLLM(),
+        prof,
+    )
+    assert commit_why.mode == "llm"
+    assert "step_85" in captured_prompts[0]
+    assert len(commit_why.evidence[0]["snippet"]) > 1500

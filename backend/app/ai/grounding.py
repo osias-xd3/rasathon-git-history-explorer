@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from dataclasses import dataclass
 import json
@@ -18,6 +19,7 @@ from app.ai.citation_validator import (
     parse_structured_explanation,
     validate_packet_citations,
     verify_range_why_quotes,
+    verify_stated_why_quote,
 )
 from app.ai.llm_client import LLMClient, LLMUnavailableError
 from app.config import PROMPT_VERSION, ProviderProfile
@@ -284,6 +286,13 @@ class _PreparedChat:
     trailing_rule: str = ""
 
 
+def _normalize_repo_path(raw_path: str) -> str:
+    cleaned = str(raw_path or "").strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.lstrip("/")
+
+
 def _cache_identity(llm_client: Any, profile: ProviderProfile) -> tuple[str, str]:
     settings = getattr(llm_client, "settings", None)
     provider = getattr(settings, "llm_provider", None) or "unknown"
@@ -311,16 +320,19 @@ def _run_git_diff(
     args: list[str],
     *,
     timeout: float = 10.0,
-) -> tuple[int, str]:
-    res = subprocess.run(
-        ["git", "-C", str(bare_dir), "-c", "core.quotePath=false", *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        check=False,
-        timeout=timeout,
-        env=_git_env(),
-    )
-    return res.returncode, res.stdout.decode("utf-8", errors="replace")
+) -> tuple[int, str, bool]:
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(bare_dir), "-c", "core.quotePath=false", *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+            env=_git_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return -1, "", True
+    return res.returncode, res.stdout.decode("utf-8", errors="replace"), False
 
 
 def _extract_patch_path(block: str, known_paths: set[str]) -> str | None:
@@ -401,8 +413,21 @@ def _prioritize_and_budget_diff(
     raw_diff: str,
     file_entries: list[dict[str, Any]],
     max_diff_chars: int,
+    *,
+    timed_out: bool = False,
 ) -> tuple[str, list[dict[str, str]]]:
     known_paths = [entry["path"] for entry in file_entries if entry.get("path")]
+    if timed_out:
+        seen_timeout: set[str] = set()
+        timeout_parts: list[dict[str, str]] = []
+        for p in known_paths:
+            if p not in seen_timeout:
+                seen_timeout.add(p)
+                timeout_parts.append({"path": p, "reason": "diff_timeout"})
+        if not timeout_parts:
+            timeout_parts.append({"path": "(diff)", "reason": "diff_timeout"})
+        return "", timeout_parts
+
     patches = _split_diff_blocks(raw_diff, known_paths)
 
     ordered_paths = list(patches.keys())
@@ -520,36 +545,38 @@ def _load_commit_context(
     return commit_dict, files
 
 
-def _commit_diff_text(bare_dir: Path, commit: dict[str, Any]) -> str:
+def _commit_diff_text(bare_dir: Path, commit: dict[str, Any]) -> tuple[str, bool]:
     sha = commit["sha"]
     parents = commit.get("parents") or []
     if len(parents) >= 2:
-        _, raw = _run_git_diff(bare_dir, ["diff", "-M", parents[0], sha, "--"])
-        return raw
-    _, raw = _run_git_diff(
+        _, raw, timed_out = _run_git_diff(bare_dir, ["diff", "-M", parents[0], sha, "--"])
+        return raw, timed_out
+    _, raw, timed_out = _run_git_diff(
         bare_dir, ["diff-tree", "-p", "--root", "-M", "-r", "--no-commit-id", sha, "--"]
     )
-    return raw
+    return raw, timed_out
 
 
-def _range_diff_text(bare_dir: Path, resolved: dict[str, Any]) -> str:
+def _range_diff_text(bare_dir: Path, resolved: dict[str, Any]) -> tuple[str, bool]:
     mode = resolved["mode"]
     if mode == "linear":
         anc = resolved["ancestor"]
         desc = resolved["descendant"]
         if not anc or not desc or anc == desc:
-            return ""
-        _, raw = _run_git_diff(bare_dir, ["diff", "-M", anc, desc, "--"])
-        return raw
+            return "", False
+        _, raw, timed_out = _run_git_diff(bare_dir, ["diff", "-M", anc, desc, "--"])
+        return raw, timed_out
 
     start = resolved["start_sha"]
     end = resolved["end_sha"]
     if resolved.get("merge_base"):
-        rc, raw = _run_git_diff(bare_dir, ["diff", "-M", f"{start}...{end}", "--"])
+        rc, raw, timed_out = _run_git_diff(bare_dir, ["diff", "-M", f"{start}...{end}", "--"])
+        if timed_out:
+            return "", True
         if rc == 0:
-            return raw
-    _, raw = _run_git_diff(bare_dir, ["diff", "-M", start, end, "--"])
-    return raw
+            return raw, False
+    _, raw, timed_out = _run_git_diff(bare_dir, ["diff", "-M", start, end, "--"])
+    return raw, timed_out
 
 
 def _full_commit_message(commit: dict[str, Any]) -> str:
@@ -576,9 +603,7 @@ def _filter_cited_files(
     merged: list[str] = []
     seen: set[str] = set()
     for path in raw_files:
-        cleaned = path.strip()
-        if cleaned.startswith("./"):
-            cleaned = cleaned[2:]
+        cleaned = _normalize_repo_path(path)
         if cleaned in allowed_paths and cleaned not in seen:
             seen.add(cleaned)
             merged.append(cleaned)
@@ -602,6 +627,35 @@ def _format_file_stats_lines(files: list[dict[str, Any]], limit: int = 40) -> st
     return "\n".join(lines) if lines else "(no file changes)"
 
 
+def _prepare_commit_explain(
+    db: RepoDatabase,
+    bare_dir: Path,
+    sha: str,
+    provider: str,
+    model: str,
+    profile: ProviderProfile,
+    force: bool,
+) -> tuple[ExplanationResult | None, dict[str, Any]]:
+    commit, files = _load_commit_context(db, bare_dir, sha)
+    full_sha = commit["sha"]
+    if not force:
+        cached_payload = db.get_ai_cache("commit", full_sha, provider, model, PROMPT_VERSION)
+        if cached_payload and cached_payload.get("mode") == "llm":
+            return ExplanationResult(**{**cached_payload, "cached": True}), {}
+
+    raw_diff, timed_out = _commit_diff_text(bare_dir, commit)
+    diff_snippet, unanalyzed_parts = _prioritize_and_budget_diff(
+        raw_diff, files, profile.max_diff_chars, timed_out=timed_out
+    )
+    return None, {
+        "commit": commit,
+        "files": files,
+        "full_sha": full_sha,
+        "diff_snippet": diff_snippet,
+        "unanalyzed_parts": unanalyzed_parts,
+    }
+
+
 async def explain_commit(
     db: RepoDatabase,
     bare_dir: Path,
@@ -612,19 +666,18 @@ async def explain_commit(
 ) -> ExplanationResult:
     """Produce a grounded explanation for a single commit with quote-verified stated_why."""
     bare_dir = Path(bare_dir)
-    commit, files = _load_commit_context(db, bare_dir, sha)
-    full_sha = commit["sha"]
     provider, model = _cache_identity(llm_client, profile)
-
-    if not force:
-        cached_payload = db.get_ai_cache("commit", full_sha, provider, model, PROMPT_VERSION)
-        if cached_payload and cached_payload.get("mode") == "llm":
-            return ExplanationResult(**{**cached_payload, "cached": True})
-
-    raw_diff = _commit_diff_text(bare_dir, commit)
-    diff_snippet, unanalyzed_parts = _prioritize_and_budget_diff(
-        raw_diff, files, profile.max_diff_chars
+    cached_res, ctx = await asyncio.to_thread(
+        _prepare_commit_explain, db, bare_dir, sha, provider, model, profile, force
     )
+    if cached_res is not None:
+        return cached_res
+
+    commit = ctx["commit"]
+    files = ctx["files"]
+    full_sha = ctx["full_sha"]
+    diff_snippet = ctx["diff_snippet"]
+    unanalyzed_parts = ctx["unanalyzed_parts"]
 
     full_msg = _full_commit_message(commit)
     allowed_shas = {full_sha}
@@ -693,7 +746,7 @@ async def explain_commit(
 
     result = ExplanationResult(
         mode="llm",
-        what_changed=cleaned_what or parsed["what_changed"],
+        what_changed=cleaned_what or REFUSAL_MESSAGE,
         stated_why=stated_why,
         stated_why_items=stated_why_items,
         unanalyzed_parts=unanalyzed_parts,
@@ -701,7 +754,8 @@ async def explain_commit(
         cited_commits=cited_commits,
         cached=False,
     )
-    db.set_ai_cache(
+    await asyncio.to_thread(
+        db.set_ai_cache,
         "commit",
         full_sha,
         provider,
@@ -710,6 +764,48 @@ async def explain_commit(
         result.model_dump(),
     )
     return result
+
+
+def _prepare_range_explain(
+    db: RepoDatabase,
+    bare_dir: Path,
+    start_sha: str,
+    end_sha: str,
+    provider: str,
+    model: str,
+    profile: ProviderProfile,
+    force: bool,
+) -> tuple[ExplanationResult | None, dict[str, Any]]:
+    resolved = resolve_commit_range(bare_dir, db, start_sha, end_sha)
+    start = resolved["start_sha"]
+    end = resolved["end_sha"]
+    cache_key = f"{start}..{end}"
+
+    if not force:
+        cached_payload = db.get_ai_cache("range", cache_key, provider, model, PROMPT_VERSION)
+        if cached_payload and cached_payload.get("mode") == "llm":
+            return ExplanationResult(**{**cached_payload, "cached": True}), {}
+
+    if resolved["mode"] == "linear":
+        range_commits = resolved["commits"]
+    else:
+        range_commits = resolved["left_commits"] + resolved["right_commits"]
+
+    combined_files = resolved["combined_files"]
+    raw_diff, timed_out = _range_diff_text(bare_dir, resolved)
+    diff_snippet, unanalyzed_parts = _prioritize_and_budget_diff(
+        raw_diff, combined_files, profile.max_diff_chars, timed_out=timed_out
+    )
+    return None, {
+        "resolved": resolved,
+        "start": start,
+        "end": end,
+        "cache_key": cache_key,
+        "range_commits": range_commits,
+        "combined_files": combined_files,
+        "diff_snippet": diff_snippet,
+        "unanalyzed_parts": unanalyzed_parts,
+    }
 
 
 async def explain_range(
@@ -723,27 +819,29 @@ async def explain_range(
 ) -> ExplanationResult:
     """Produce a grounded explanation for a linear or divergent commit range."""
     bare_dir = Path(bare_dir)
-    resolved = resolve_commit_range(bare_dir, db, start_sha, end_sha)
-    start = resolved["start_sha"]
-    end = resolved["end_sha"]
-    cache_key = f"{start}..{end}"
     provider, model = _cache_identity(llm_client, profile)
-
-    if not force:
-        cached_payload = db.get_ai_cache("range", cache_key, provider, model, PROMPT_VERSION)
-        if cached_payload and cached_payload.get("mode") == "llm":
-            return ExplanationResult(**{**cached_payload, "cached": True})
-
-    if resolved["mode"] == "linear":
-        range_commits = resolved["commits"]
-    else:
-        range_commits = resolved["left_commits"] + resolved["right_commits"]
-
-    combined_files = resolved["combined_files"]
-    raw_diff = _range_diff_text(bare_dir, resolved)
-    diff_snippet, unanalyzed_parts = _prioritize_and_budget_diff(
-        raw_diff, combined_files, profile.max_diff_chars
+    cached_res, ctx = await asyncio.to_thread(
+        _prepare_range_explain,
+        db,
+        bare_dir,
+        start_sha,
+        end_sha,
+        provider,
+        model,
+        profile,
+        force,
     )
+    if cached_res is not None:
+        return cached_res
+
+    resolved = ctx["resolved"]
+    start = ctx["start"]
+    end = ctx["end"]
+    cache_key = ctx["cache_key"]
+    range_commits = ctx["range_commits"]
+    combined_files = ctx["combined_files"]
+    diff_snippet = ctx["diff_snippet"]
+    unanalyzed_parts = ctx["unanalyzed_parts"]
 
     commits_by_sha = {c["sha"]: _full_commit_message(c) for c in range_commits}
     allowed_shas = set(commits_by_sha.keys()) | {start, end}
@@ -831,7 +929,7 @@ async def explain_range(
 
     result = ExplanationResult(
         mode="llm",
-        what_changed=cleaned_what or parsed["what_changed"],
+        what_changed=cleaned_what or REFUSAL_MESSAGE,
         stated_why=stated_why,
         stated_why_items=verified_why_items,
         unanalyzed_parts=unanalyzed_parts,
@@ -839,7 +937,8 @@ async def explain_range(
         cited_commits=cited_commits,
         cached=False,
     )
-    db.set_ai_cache(
+    await asyncio.to_thread(
+        db.set_ai_cache,
         "range",
         cache_key,
         provider,
@@ -850,20 +949,15 @@ async def explain_range(
     return result
 
 
-async def explain_module(
+def _prepare_module_explain(
     db: RepoDatabase,
-    bare_dir: Path,
     module_id: str,
     granularity: Literal["submodule", "top_level"],
-    llm_client: LLMClient,
+    provider: str,
+    model: str,
     profile: ProviderProfile,
-    force: bool = False,
-) -> ExplanationResult:
-    """Produce a grounded explanation for an analyzed repository module."""
-    _ = bare_dir
-    if granularity not in ("submodule", "top_level"):
-        raise ValueError(f"Invalid granularity: {granularity!r}")
-
+    force: bool,
+) -> tuple[ExplanationResult | None, dict[str, Any]]:
     with db.connect() as conn:
         mod_row = conn.execute(
             "SELECT * FROM modules WHERE id = ? AND granularity = ?",
@@ -918,14 +1012,60 @@ async def explain_module(
             recent_commits = [dict(r) for r in commit_rows]
 
     cache_key = f"{granularity}:{module_id}"
-    provider, model = _cache_identity(llm_client, profile)
     if not force:
         cached_payload = db.get_ai_cache("module", cache_key, provider, model, PROMPT_VERSION)
         if cached_payload and cached_payload.get("mode") == "llm":
-            return ExplanationResult(**{**cached_payload, "cached": True})
+            return ExplanationResult(**{**cached_payload, "cached": True}), {}
+
+    return None, {
+        "mod_row": dict(mod_row),
+        "file_rows": [dict(r) for r in file_rows],
+        "outgoing_rows": [dict(r) for r in outgoing_rows],
+        "incoming_rows": [dict(r) for r in incoming_rows],
+        "module_paths": module_paths,
+        "recent_commits": recent_commits,
+        "cache_key": cache_key,
+    }
+
+
+async def explain_module(
+    db: RepoDatabase,
+    bare_dir: Path,
+    module_id: str,
+    granularity: Literal["submodule", "top_level"],
+    llm_client: LLMClient,
+    profile: ProviderProfile,
+    force: bool = False,
+) -> ExplanationResult:
+    """Produce a grounded explanation for an analyzed repository module."""
+    _ = bare_dir
+    if granularity not in ("submodule", "top_level"):
+        raise ValueError(f"Invalid granularity: {granularity!r}")
+
+    provider, model = _cache_identity(llm_client, profile)
+    cached_res, ctx = await asyncio.to_thread(
+        _prepare_module_explain,
+        db,
+        module_id,
+        granularity,
+        provider,
+        model,
+        profile,
+        force,
+    )
+    if cached_res is not None:
+        return cached_res
+
+    mod_row = ctx["mod_row"]
+    file_rows = ctx["file_rows"]
+    outgoing_rows = ctx["outgoing_rows"]
+    incoming_rows = ctx["incoming_rows"]
+    module_paths = ctx["module_paths"]
+    recent_commits = ctx["recent_commits"]
+    cache_key = ctx["cache_key"]
 
     sorted_files = sorted(
-        [dict(r) for r in file_rows],
+        file_rows,
         key=lambda f: (_file_priority(f["path"]), f["path"]),
     )
     unanalyzed_parts: list[dict[str, str]] = []
@@ -956,7 +1096,6 @@ async def explain_module(
     allowed_shas = {c["sha"] for c in recent_commits}
     allowed_paths = set(module_paths)
     commits_by_sha = {c["sha"]: _full_commit_message(c) for c in recent_commits}
-    combined_commit_msg = "\n\n".join(commits_by_sha.values())
 
     system_prompt = (
         "You are a precise software architecture analyst. Return ONLY a JSON object with keys: "
@@ -1004,7 +1143,7 @@ async def explain_module(
             cached=False,
         )
 
-    parsed = parse_structured_explanation(resp.text, combined_commit_msg)
+    parsed = parse_structured_explanation(resp.text, "")
     raw_dict = _extract_json_dict(resp.text or "") or {}
     verified_why_items = verify_range_why_quotes(
         raw_dict.get("stated_why_quotes")
@@ -1012,14 +1151,25 @@ async def explain_module(
         else [],
         commits_by_sha,
     )
-    stated_why = parsed["stated_why"]
-    if not stated_why and verified_why_items:
-        stated_why = verified_why_items[0]["quote"]
-    if stated_why and not verified_why_items:
+
+    # Validate single stated_why_quote per-commit so quotes cannot span commit boundaries.
+    raw_quote = raw_dict.get("stated_why_quote")
+    if raw_quote is None:
+        raw_quote = raw_dict.get("stated_why")
+    if isinstance(raw_quote, str):
+        seen_why = {(it["sha"], it["quote"]) for it in verified_why_items}
         for c_sha, msg in commits_by_sha.items():
-            if stated_why in msg:
-                verified_why_items = [{"sha": c_sha, "quote": stated_why}]
+            matched = verify_stated_why_quote(raw_quote, msg)
+            if matched is not None and (c_sha, matched) not in seen_why:
+                seen_why.add((c_sha, matched))
+                verified_why_items.append({"sha": c_sha, "quote": matched})
                 break
+
+    stated_why = (
+        verified_why_items[0]["quote"]
+        if len(verified_why_items) == 1
+        else ("\n".join(it["quote"] for it in verified_why_items) if verified_why_items else None)
+    )
 
     cleaned_what, verified_citations, _ = validate_packet_citations(
         parsed["what_changed"], allowed_shas, allowed_paths
@@ -1031,7 +1181,7 @@ async def explain_module(
 
     result = ExplanationResult(
         mode="llm",
-        what_changed=cleaned_what or parsed["what_changed"],
+        what_changed=cleaned_what or REFUSAL_MESSAGE,
         stated_why=stated_why,
         stated_why_items=verified_why_items,
         unanalyzed_parts=unanalyzed_parts,
@@ -1039,7 +1189,8 @@ async def explain_module(
         cited_commits=cited_commits,
         cached=False,
     )
-    db.set_ai_cache(
+    await asyncio.to_thread(
+        db.set_ai_cache,
         "module",
         cache_key,
         provider,
@@ -1308,7 +1459,7 @@ def _try_fast_path(
         )
 
     if scope_type == "file":
-        target_path = str(scope.get("id") or scope.get("path") or "").strip().lstrip("./")
+        target_path = _normalize_repo_path(str(scope.get("id") or scope.get("path") or ""))
         if not target_path:
             return None
         with db.connect() as conn:
@@ -1377,7 +1528,7 @@ def _tokenize_question(question: str) -> tuple[list[str], list[str], list[str]]:
     core_tokens: list[str] = []
     seen_core: set[str] = set()
     pickaxe_candidates: list[str] = []
-    seen_pickaxe: set[str] = set()
+    seen_pickaxe_lower: set[str] = set()
 
     for raw in raw_words:
         low_raw = raw.lower()
@@ -1389,10 +1540,10 @@ def _tokenize_question(question: str) -> tuple[list[str], list[str], list[str]]:
         for chunk in camel_split.split():
             parts.extend(p for p in chunk.split("_") if p)
 
-        # Keep composite identifier as pickaxe candidate if safe, else subparts
-        if len(parts) > 1 and _PICKAXE_SAFE_RE.fullmatch(raw) and low_raw not in seen_pickaxe:
-            seen_pickaxe.add(low_raw)
-            pickaxe_candidates.append(low_raw)
+        # Preserve original case for composite/caseful identifiers in pickaxe search
+        if _PICKAXE_SAFE_RE.fullmatch(raw) and low_raw not in seen_pickaxe_lower:
+            seen_pickaxe_lower.add(low_raw)
+            pickaxe_candidates.append(raw)
 
         for part in parts:
             p_low = part.lower()
@@ -1401,20 +1552,22 @@ def _tokenize_question(question: str) -> tuple[list[str], list[str], list[str]]:
             if p_low not in seen_core:
                 seen_core.add(p_low)
                 core_tokens.append(p_low)
-            if p_low not in seen_pickaxe and _PICKAXE_SAFE_RE.fullmatch(p_low):
-                seen_pickaxe.add(p_low)
-                pickaxe_candidates.append(p_low)
+            if p_low not in seen_pickaxe_lower and _PICKAXE_SAFE_RE.fullmatch(part):
+                seen_pickaxe_lower.add(p_low)
+                pickaxe_candidates.append(part)
 
         if low_raw not in seen_core:
             seen_core.add(low_raw)
             core_tokens.append(low_raw)
 
+    # Add all core tokens first so earlier synonym groups never evict later core tokens
     fts_tokens: list[str] = []
     seen_fts: set[str] = set()
     for tok in core_tokens:
         if tok not in seen_fts:
             seen_fts.add(tok)
             fts_tokens.append(tok)
+    for tok in core_tokens:
         group = _SYNONYM_LOOKUP.get(tok)
         if group:
             for syn in sorted(group):
@@ -1424,7 +1577,7 @@ def _tokenize_question(question: str) -> tuple[list[str], list[str], list[str]]:
 
     # Prefer specific code tokens (longer / non-synonym-generic) up to 3 for pickaxe
     pickaxe_tokens = sorted(
-        pickaxe_candidates, key=lambda t: (-len(t), t)
+        pickaxe_candidates, key=lambda t: (-len(t), t.lower())
     )[:3]
     return core_tokens, fts_tokens[:16], pickaxe_tokens
 
@@ -1432,25 +1585,39 @@ def _tokenize_question(question: str) -> tuple[list[str], list[str], list[str]]:
 def _run_pickaxe_search(bare_dir: Path, token: str, limit: int = 5) -> list[str]:
     if not _PICKAXE_SAFE_RE.fullmatch(token):
         return []
-    try:
-        res = subprocess.run(
-            ["git", "-C", str(bare_dir), "log", "-S", token, "--all", "--reverse", "--format=%H"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-            timeout=3.0,
-            env=_git_env(),
-        )
-    except subprocess.TimeoutExpired:
-        return []
-    if res.returncode != 0:
-        return []
-    shas = [
-        line.strip()
-        for line in res.stdout.decode("ascii", errors="replace").splitlines()
-        if line.strip()
-    ]
-    return shas[:limit]
+    for extra_flags in ([], ["-i"]):
+        try:
+            res = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(bare_dir),
+                    "log",
+                    *extra_flags,
+                    "-S",
+                    token,
+                    "--all",
+                    "--reverse",
+                    "--format=%H",
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+                timeout=3.0,
+                env=_git_env(),
+            )
+        except subprocess.TimeoutExpired:
+            return []
+        if res.returncode != 0:
+            continue
+        shas = [
+            line.strip()
+            for line in res.stdout.decode("ascii", errors="replace").splitlines()
+            if line.strip()
+        ]
+        if shas:
+            return shas[:limit]
+    return []
 
 
 def _retrieve_repo_evidence(
@@ -1612,8 +1779,10 @@ def _retrieve_scoped_evidence(
             commit, files = _load_commit_context(db, bare_dir, target)
         except (InvalidGitRefError, CommitNotFoundError):
             return []
-        raw_diff = _commit_diff_text(bare_dir, commit)
-        diff_snippet, _ = _prioritize_and_budget_diff(raw_diff, files, profile.max_diff_chars)
+        raw_diff, timed_out = _commit_diff_text(bare_dir, commit)
+        diff_snippet, _ = _prioritize_and_budget_diff(
+            raw_diff, files, profile.max_diff_chars, timed_out=timed_out
+        )
         return [
             {
                 "commit_sha": commit["sha"],
@@ -1622,7 +1791,7 @@ def _retrieve_scoped_evidence(
                 "author": commit.get("author_name", ""),
                 "date": commit.get("author_date", ""),
                 "subject": commit.get("subject", ""),
-                "snippet": f"{_full_commit_message(commit)}\n\n{diff_snippet[:1200]}".strip(),
+                "snippet": f"{_full_commit_message(commit)}\n\n{diff_snippet}".strip(),
                 "source": "scope_commit",
             }
         ]
@@ -1711,7 +1880,7 @@ def _retrieve_scoped_evidence(
         return evidence
 
     if scope_type == "file":
-        target_path = str(scope.get("id") or scope.get("path") or "").strip().lstrip("./")
+        target_path = _normalize_repo_path(str(scope.get("id") or scope.get("path") or ""))
         if not target_path:
             return []
         with db.connect() as conn:
@@ -1871,7 +2040,9 @@ async def answer_chat(
     profile: ProviderProfile,
 ) -> ChatResponse:
     """Answer a scoped or repo-wide question using SQLite fast-paths, pickaxe/FTS, and packet citations."""
-    prep = _prepare_chat(db, bare_dir, question, scope, history, profile)
+    prep = await asyncio.to_thread(
+        _prepare_chat, db, bare_dir, question, scope, history, profile
+    )
     if prep.immediate_response is not None:
         return prep.immediate_response
 
@@ -1923,7 +2094,9 @@ async def stream_chat_events(
     is_disconnected: Any = None,
 ):
     """Yield SSE event dicts for fast-path, grounded LLM streaming, or retrieval-only fallback."""
-    prep = _prepare_chat(db, bare_dir, question, scope, history, profile)
+    prep = await asyncio.to_thread(
+        _prepare_chat, db, bare_dir, question, scope, history, profile
+    )
     if prep.immediate_response is not None:
         resp = prep.immediate_response
         yield {"type": "meta", "mode": resp.mode, "evidence": resp.evidence}
