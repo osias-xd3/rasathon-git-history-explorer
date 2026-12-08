@@ -3,12 +3,12 @@
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
-from app.routers import get_settings
+from app.routers import get_settings, reset_llm_semaphores
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -95,9 +95,11 @@ async def get_llm_settings(
 @router.put("/llm")
 async def update_llm_settings(
     payload: UpdateLLMSettingsRequest,
+    request: Request,
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     """Update runtime LLM settings in memory (never persisting secrets) and probe Ollama."""
+    old_profile = settings.active_profile()
     updates: dict[str, Any] = {}
     fields_set = payload.model_fields_set
 
@@ -142,6 +144,9 @@ async def update_llm_settings(
 
     for key, val in updates.items():
         setattr(settings, key, val)
+
+    if settings.active_profile() != old_profile:
+        reset_llm_semaphores(request.app)
 
     reachable, models = await _probe_ollama_tags(settings.ollama_base_url)
     return _serialize_llm_settings(settings, ollama_reachable=reachable, models=models)

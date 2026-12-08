@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -61,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     fastapi_app.state.settings = active_settings
     fastapi_app.state.ingestion_manager = IngestionManager(active_settings)
+    fastapi_app.state.llm_semaphores = WeakKeyDictionary()
 
     fastapi_app.add_middleware(
         CORSMiddleware,

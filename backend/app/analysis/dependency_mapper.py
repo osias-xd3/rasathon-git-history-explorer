@@ -413,7 +413,11 @@ def _resolve_tsconfig_paths(
         candidates: list[str] = []
         if "*" in pattern:
             prefix, suffix = pattern.split("*", 1)
-            if specifier.startswith(prefix) and specifier.endswith(suffix):
+            if (
+                len(specifier) >= len(prefix) + len(suffix)
+                and specifier.startswith(prefix)
+                and specifier.endswith(suffix)
+            ):
                 end_idx = len(specifier) - len(suffix) if suffix else None
                 captured = specifier[len(prefix):end_idx]
                 candidates = [target.replace("*", captured, 1) for target in targets]
@@ -581,15 +585,25 @@ def _build_java_index(
     fqcn_to_path: dict[str, str] = {}
     pkg_to_paths: dict[str, list[str]] = defaultdict(list)
 
-    for path, info in parsed_by_path.items():
-        if info.language != "java":
-            continue
+    java_items = [
+        (path, info)
+        for path, info in parsed_by_path.items()
+        if info.language == "java"
+    ]
+    # Pass 1: register all file-stem primary class FQCNs before secondary/method symbols
+    # so a method named B() in A.java cannot hijack pkg.B from B.java.
+    for path, info in java_items:
         pkg = info.package_name or ""
         if pkg:
             pkg_to_paths[pkg].append(path)
         stem = posixpath.splitext(posixpath.basename(path))[0]
-        type_names = [stem, *info.symbols]
-        for type_name in type_names:
+        fqcn = f"{pkg}.{stem}" if pkg else stem
+        fqcn_to_path.setdefault(fqcn, path)
+
+    # Pass 2: register declared symbols (e.g. non-public/inner types) without overriding stems.
+    for path, info in java_items:
+        pkg = info.package_name or ""
+        for type_name in info.symbols:
             fqcn = f"{pkg}.{type_name}" if pkg else type_name
             fqcn_to_path.setdefault(fqcn, path)
 

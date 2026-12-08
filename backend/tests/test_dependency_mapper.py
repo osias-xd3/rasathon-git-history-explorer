@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from app.analysis.dependency_mapper import (
+    _resolve_tsconfig_paths,
     build_dependency_maps,
     discover_modules,
     persist_dependencies_and_fts,
@@ -405,6 +406,60 @@ def test_extensionless_dotted_js_ts_filenames_and_barrel_dirs():
     assert edges[("src/routes", "src/services")]["evidence"][0]["target_file"] == "src/services/user.service.ts"
     assert ("src/routes", "src/v1.0") in edges
     assert edges[("src/routes", "src/v1.0")]["evidence"][0]["target_file"] == "src/v1.0/index.ts"
+
+
+def test_java_method_symbol_does_not_hijack_class_fqcn():
+    blobs = {
+        # Alphabetically earlier A.java defines a method named B() that should not shadow B.java
+        "src/main/java/com/acme/core/A.java": (
+            b"package com.acme.core;\n"
+            b"public class A {\n"
+            b"    public void B() {}\n"
+            b"}\n"
+        ),
+        "src/main/java/com/acme/core/B.java": (
+            b"package com.acme.core;\n"
+            b"public class B {\n"
+            b"    public void run() {}\n"
+            b"}\n"
+        ),
+        "src/main/java/com/acme/web/Controller.java": (
+            b"package com.acme.web;\n"
+            b"import com.acme.core.B;\n"
+            b"public class Controller {\n"
+            b"    private B service;\n"
+            b"}\n"
+        ),
+    }
+    maps = build_dependency_maps(set(blobs.keys()), blobs)
+    edges = {(e["source_module"], e["target_module"]): e for e in maps["submodule"].dependencies}
+    assert ("web", "core") in edges
+    assert (
+        edges[("web", "core")]["evidence"][0]["target_file"]
+        == "src/main/java/com/acme/core/B.java"
+    )
+
+
+def test_tsconfig_wildcard_requires_non_overlapping_prefix_and_suffix():
+    paths_map = {
+        "foo*foo": ["src/foo/*.ts"],
+        "@app/*-service": ["src/services/*.ts"],
+    }
+    valid_paths = {
+        "src/foo/bar.ts",
+        "src/foo/index.ts",
+        "src/services/auth.ts",
+    }
+    # Specifier shorter than len(prefix) + len(suffix) must not overlap-match
+    assert _resolve_tsconfig_paths("foo", "", paths_map, valid_paths) is None
+    assert (
+        _resolve_tsconfig_paths("foofoo", "", {"foo*foo": ["src/foo/index.ts"]}, valid_paths)
+        == "src/foo/index.ts"
+    )
+    assert (
+        _resolve_tsconfig_paths("@app/auth-service", "", paths_map, valid_paths)
+        == "src/services/auth.ts"
+    )
 
 
 

@@ -41,6 +41,9 @@ export interface CommitMetroGraphProps {
   limit?: number;
   offset?: number;
   loading?: boolean;
+  repoStatus?: string | null;
+  ingesting?: boolean;
+  ingestionError?: string | null;
   onSelectCommit: (sha: string) => void;
   onSelectRange?: (startSha: string, endSha: string) => void;
   onFilterChange?: (nextFilters: CommitListFilters) => void;
@@ -69,6 +72,9 @@ export function CommitMetroGraph({
   limit = 100,
   offset = 0,
   loading = false,
+  repoStatus = null,
+  ingesting = false,
+  ingestionError = null,
   onSelectCommit,
   onSelectRange,
   onFilterChange,
@@ -318,18 +324,35 @@ export function CommitMetroGraph({
             Loading commit graph...
           </div>
         ) : orderedCommits.length === 0 ? (
-          <div className="flex h-48 flex-col items-center justify-center gap-2 text-xs text-slate-400">
-            <span>No commits match the active filters.</span>
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={clearAllFilters}
-                className="rounded border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
-              >
-                Reset filters
-              </button>
-            )}
-          </div>
+          (() => {
+            const isRepoIngesting =
+              ingesting ||
+              (Boolean(repoStatus) && repoStatus !== "ready" && repoStatus !== "error");
+            const isRepoError =
+              repoStatus === "error" || (Boolean(ingestionError) && repoStatus !== "ready");
+            return (
+              <div className="flex h-48 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-slate-400">
+                <span>
+                  {isRepoIngesting
+                    ? "Analyzing repository — commit graph will appear once ingestion completes."
+                    : isRepoError
+                      ? "Repository ingestion failed — commit graph is unavailable."
+                      : hasActiveFilters
+                        ? "No commits match the active filters."
+                        : "No commits found in this repository."}
+                </span>
+                {!isRepoIngesting && !isRepoError && hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="rounded border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
+                  >
+                    Reset filters
+                  </button>
+                )}
+              </div>
+            );
+          })()
         ) : (
           <div className="relative flex min-w-[640px]" style={{ minHeight: svgHeight }}>
             {/* Left SVG Metro Track */}

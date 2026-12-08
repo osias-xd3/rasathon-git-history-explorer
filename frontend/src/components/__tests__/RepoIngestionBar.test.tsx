@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { RepoIngestionBar } from "../RepoIngestionBar";
 import type { LLMSettingsResponse, RepoSummary } from "../../types/explorer";
 
@@ -90,5 +90,31 @@ describe("RepoIngestionBar", () => {
 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText(/Repo A clone failed/i)).not.toBeInTheDocument();
+  });
+
+  test("allows submitting non-HTTP malformed URLs like git@github.com:a/b.git to backend validation", () => {
+    const onIngest = vi.fn().mockResolvedValue(undefined);
+    render(
+      <RepoIngestionBar
+        repos={[HEALTHY_REPO]}
+        activeRepo={HEALTHY_REPO}
+        activeRepoId={HEALTHY_REPO.id}
+        progress={null}
+        llmSettings={BASE_SETTINGS}
+        submitting={false}
+        error={null}
+        onIngest={onIngest}
+        onSelectRepo={vi.fn()}
+        onDeleteRepo={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(/github repository url/i);
+    expect(input).toHaveAttribute("type", "text");
+    expect(input).toHaveAttribute("inputmode", "url");
+
+    fireEvent.change(input, { target: { value: "git@github.com:a/b.git" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(onIngest).toHaveBeenCalledWith("git@github.com:a/b.git", false);
   });
 });

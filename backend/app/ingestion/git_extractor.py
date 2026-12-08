@@ -88,7 +88,7 @@ def _ref_exists(bare_dir: Path, ref: str) -> bool:
 def _list_branches_and_default(bare_dir: Path) -> tuple[str, list[dict]]:
     res = _run_git(
         bare_dir,
-        ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%09%(objectname)", "refs/heads"],
+        ["for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)%09%(objectname)", "refs/heads"],
     )
     raw_branches: list[tuple[str, str]] = []
     for line in res.stdout.decode("utf-8", errors="replace").splitlines():
@@ -102,8 +102,9 @@ def _list_branches_and_default(bare_dir: Path) -> tuple[str, list[dict]]:
         return "", []
 
     branch_names = {name for name, _ in raw_branches}
-    sym_res = _run_git(bare_dir, ["symbolic-ref", "--short", "HEAD"], check=False)
-    head_ref = sym_res.stdout.decode("utf-8", errors="replace").strip() if sym_res.returncode == 0 else ""
+    sym_res = _run_git(bare_dir, ["symbolic-ref", "HEAD"], check=False)
+    raw_head = sym_res.stdout.decode("utf-8", errors="replace").strip() if sym_res.returncode == 0 else ""
+    head_ref = raw_head.removeprefix("refs/heads/") if raw_head.startswith("refs/heads/") else ""
 
     if head_ref in branch_names:
         default_branch = head_ref

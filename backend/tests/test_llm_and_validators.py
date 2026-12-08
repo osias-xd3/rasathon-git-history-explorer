@@ -1,6 +1,7 @@
 """Tests for unified LLM client, token budgeting, disconnect cancellation, and citation/quote validators."""
 
 import asyncio
+import gc
 import json
 import math
 from typing import Any
@@ -551,3 +552,63 @@ async def test_llm_client_budgets_oversized_user_prompt_preserving_trailing_rule
         estimate_tokens("SYS_KEEP") + estimate_tokens(sent_user)
         <= small_profile.num_ctx - 768
     )
+
+
+def test_validate_packet_citations_preserves_function_calls_and_strips_empty_citation_parens():
+    text = (
+        "Called withRetry(), main(), and listUsers() ( [commit:fake1234] ) "
+        "while keeping [commit:abc1234] ([commit:abc1234], [file:missing.py]) and foo()."
+    )
+    cleaned, verified, stripped = validate_packet_citations(
+        text,
+        allowed_shas={"abc1234"},
+        allowed_paths=set(),
+    )
+    assert "withRetry()" in cleaned
+    assert "main()" in cleaned
+    assert "listUsers()" in cleaned
+    assert "foo()" in cleaned
+    assert (
+        cleaned
+        == "Called withRetry(), main(), and listUsers() while keeping [commit:abc1234] ([commit:abc1234]) and foo()."
+    )
+    assert set(stripped) == {"commit:fake1234", "file:missing.py"}
+    assert verified == [{"type": "commit", "ref": "abc1234", "label": "abc1234"}]
+
+
+@pytest.mark.asyncio
+async def test_disconnect_race_with_failing_task_never_leaks_unretrieved_exception(monkeypatch):
+    loop = asyncio.get_running_loop()
+    unretrieved: list[dict[str, Any]] = []
+    prev_handler = loop.get_exception_handler()
+
+    def capture_handler(current_loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        unretrieved.append(context)
+        if prev_handler is not None:
+            prev_handler(current_loop, context)
+
+    loop.set_exception_handler(capture_handler)
+    try:
+        async def failing_stream(*_args: Any, **_kwargs: Any):
+            await asyncio.sleep(0.015)
+            raise RuntimeError("upstream stream failure")
+            yield ""  # pragma: no cover
+
+        async def slow_disconnect() -> bool:
+            await asyncio.sleep(0.04)
+            return True
+
+        client = LLMClient(Settings(), disconnect_poll_interval_s=0.01)
+        monkeypatch.setattr(client, "_stream_ollama_raw", failing_stream)
+
+        resp = await client.generate_complete(
+            "sys", "usr", "rule", is_disconnected=slow_disconnect
+        )
+        gc.collect()
+        await asyncio.sleep(0)
+
+        assert resp.cancelled is True
+        assert client._semaphore._value == 1
+        assert unretrieved == []
+    finally:
+        loop.set_exception_handler(prev_handler)

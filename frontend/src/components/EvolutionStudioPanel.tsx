@@ -110,6 +110,9 @@ export function EvolutionStudioPanel({
     () => modules.filter((m) => m.granularity === moduleGranularity),
     [moduleGranularity, modules],
   );
+  const hasModulesForGran =
+    propModulesForGran.length > 0 ||
+    fetchedModulesByGran[moduleGranularity] !== undefined;
   const filteredModules = useMemo(() => {
     if (propModulesForGran.length > 0) return propModulesForGran;
     return fetchedModulesByGran[moduleGranularity] ?? [];
@@ -160,9 +163,19 @@ export function EvolutionStudioPanel({
   }, [baseBranch, defaultBranch, secondaryBranch, targetBranch]);
 
   useEffect(() => {
-    if (subView !== "module") return;
-    if (propModulesForGran.length > 0) return;
-    if (fetchedModulesByGran[moduleGranularity] !== undefined) return;
+    if (
+      subView !== "module" ||
+      propModulesForGran.length > 0 ||
+      fetchedModulesByGran[moduleGranularity] !== undefined
+    ) {
+      if (depListAbortRef.current) {
+        depListSeqRef.current += 1;
+        depListAbortRef.current.abort();
+        depListAbortRef.current = null;
+        setModulesListLoading(false);
+      }
+      return;
+    }
 
     depListSeqRef.current += 1;
     const reqId = depListSeqRef.current;
@@ -206,6 +219,9 @@ export function EvolutionStudioPanel({
   ]);
 
   useEffect(() => {
+    if (modulesListLoading || !hasModulesForGran) {
+      return;
+    }
     if (filteredModules.length === 0) {
       if (selectedModuleId !== "") {
         setSelectedModuleId("");
@@ -215,7 +231,7 @@ export function EvolutionStudioPanel({
     if (!filteredModules.some((m) => m.id === selectedModuleId)) {
       setSelectedModuleId(filteredModules[0].id);
     }
-  }, [filteredModules, selectedModuleId]);
+  }, [filteredModules, hasModulesForGran, modulesListLoading, selectedModuleId]);
 
   const loadBranchCompare = useCallback(
     async (base: string, target: string) => {
@@ -251,6 +267,15 @@ export function EvolutionStudioPanel({
     },
     [repoId],
   );
+
+  const resetModuleEvolution = useCallback(() => {
+    moduleSeqRef.current += 1;
+    moduleAbortRef.current?.abort();
+    moduleAbortRef.current = null;
+    setModuleLoading(false);
+    setModuleEvolution(null);
+    setModuleError(null);
+  }, []);
 
   const loadModuleEvolution = useCallback(
     async (moduleId: string, granularity: DependencyGranularity) => {
@@ -613,9 +638,8 @@ export function EvolutionStudioPanel({
                           key={mod.module_id}
                           type="button"
                           onClick={() => {
+                            resetModuleEvolution();
                             setModuleGranularity("submodule");
-                            setModuleEvolution(null);
-                            setModuleError(null);
                             setSelectedModuleId(mod.module_id);
                             setSubView("module");
                           }}
@@ -780,10 +804,7 @@ export function EvolutionStudioPanel({
                     type="button"
                     onClick={() => {
                       if (moduleGranularity !== "submodule") {
-                        moduleSeqRef.current += 1;
-                        moduleAbortRef.current?.abort();
-                        setModuleEvolution(null);
-                        setModuleError(null);
+                        resetModuleEvolution();
                         setModuleGranularity("submodule");
                       }
                     }}
@@ -799,10 +820,7 @@ export function EvolutionStudioPanel({
                     type="button"
                     onClick={() => {
                       if (moduleGranularity !== "top_level") {
-                        moduleSeqRef.current += 1;
-                        moduleAbortRef.current?.abort();
-                        setModuleEvolution(null);
-                        setModuleError(null);
+                        resetModuleEvolution();
                         setModuleGranularity("top_level");
                       }
                     }}

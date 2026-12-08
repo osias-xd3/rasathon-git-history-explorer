@@ -107,7 +107,7 @@ export function SettingsPopover({
   const isOllama = (settings?.llm_provider ?? "ollama") === "ollama";
   const llmReady = isOllama
     ? Boolean(settings?.ollama_reachable)
-    : Boolean(settings?.llm_base_url && settings?.has_api_key);
+    : Boolean(settings?.llm_base_url?.trim());
 
   const discoveredModels = settings?.models ?? [];
 

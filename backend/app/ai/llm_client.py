@@ -111,6 +111,7 @@ class LLMClient:
         transport: httpx.AsyncBaseTransport | None = None,
         timeout_s: float = 60.0,
         disconnect_poll_interval_s: float = 0.25,
+        semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         self.settings = settings
         self._explicit_profile = profile
@@ -118,7 +119,11 @@ class LLMClient:
         self._transport = transport
         self._timeout_s = timeout_s
         self._disconnect_poll_interval_s = max(0.01, disconnect_poll_interval_s)
-        self._semaphore = asyncio.Semaphore(max(1, self.profile.max_concurrent))
+        self._semaphore = (
+            semaphore
+            if semaphore is not None
+            else asyncio.Semaphore(max(1, self.profile.max_concurrent))
+        )
 
     def _build_http_client(
         self, timeout: httpx.Timeout | float | None = None
@@ -434,8 +439,9 @@ class LLMClient:
                     if chunk:
                         yield chunk
             finally:
-                if next_task is not None and not next_task.done():
-                    next_task.cancel()
+                if next_task is not None:
+                    if not next_task.done():
+                        next_task.cancel()
                     with suppress(BaseException):
                         await next_task
                 aclose = getattr(raw_iter, "aclose", None)

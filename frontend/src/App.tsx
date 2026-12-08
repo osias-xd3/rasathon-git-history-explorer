@@ -155,6 +155,7 @@ export function App() {
     commitsSeqRef.current += 1;
     commitsAbortRef.current?.abort();
     commitsAbortRef.current = null;
+    setCommitsLoading(false);
 
     selectionSeqRef.current += 1;
     selectionAbortRef.current?.abort();
@@ -340,6 +341,7 @@ export function App() {
       commitsSeqRef.current += 1;
       commitsAbortRef.current?.abort();
       commitsAbortRef.current = null;
+      setCommitsLoading(false);
 
       selectionSeqRef.current += 1;
       selectionAbortRef.current?.abort();
@@ -875,15 +877,15 @@ export function App() {
       setActiveScope({ type: "file", path, label: path });
       if (activeRepoId) {
         const nextFilters: CommitListFilters = {
-          ...filters,
-          file_path: path,
+          limit: filters.limit ?? 100,
           offset: 0,
+          file_path: path,
         };
         setFilters(nextFilters);
         void loadCommits(activeRepoId, nextFilters);
       }
     },
-    [activeRepoId, filters, loadCommits],
+    [activeRepoId, filters.limit, loadCommits],
   );
 
   const jumpToFileTimeline = useCallback((path: string) => {
@@ -922,15 +924,15 @@ export function App() {
       setActiveTab("graph");
       if (activeRepoId) {
         const nextFilters: CommitListFilters = {
-          ...filters,
-          author_email: authorEmail,
+          limit: filters.limit ?? 100,
           offset: 0,
+          author_email: authorEmail,
         };
         setFilters(nextFilters);
         void loadCommits(activeRepoId, nextFilters);
       }
     },
-    [activeRepoId, filters, loadCommits],
+    [activeRepoId, filters.limit, loadCommits],
   );
 
   const selectedModule = useMemo(
@@ -1103,6 +1105,9 @@ export function App() {
               limit={filters.limit ?? 100}
               offset={filters.offset ?? 0}
               loading={commitsLoading}
+              repoStatus={activeRepo?.status ?? null}
+              ingesting={ingesting}
+              ingestionError={ingestionError}
               onSelectCommit={(sha) => void jumpToCommit(sha)}
               onSelectRange={(start, end) => void handleSelectRange(start, end)}
               onFilterChange={handleFilterChange}
@@ -1185,7 +1190,11 @@ export function App() {
                 explanation={moduleExplanation}
                 explanationLoading={moduleExplanationLoading}
                 explanationError={moduleExplanationError}
-                loading={dependencyLoading && !dependencyGraph}
+                loading={
+                  dependencyLoading &&
+                  (!dependencyGraph ||
+                    dependencyGraph.granularity !== dependencyGranularity)
+                }
                 onSelectModule={(moduleId) => handleSelectModule(moduleId)}
                 onExplainModule={(moduleId, gran, force) =>
                   void handleExplainModule(moduleId, gran, force)

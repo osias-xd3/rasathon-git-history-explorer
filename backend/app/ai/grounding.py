@@ -241,7 +241,19 @@ _WHICH_FILES_RE = re.compile(
     re.IGNORECASE,
 )
 _DEPS_RE = re.compile(
-    r"\b(dependenc(?:y|ies)|dependents?|depends?\s+on|imports?|imported\s+by|used\s+by)\b",
+    r"\b(depend(?:ed\s+on\s+by|enc(?:y|ies)|ents?|s?\s+on)|imports?|imported\s+by|used\s+by)\b",
+    re.IGNORECASE,
+)
+_INCOMING_DEPS_RE = re.compile(
+    r"\b(?:dependents?|(?:imported|used|depended\s+on)\s+by|"
+    r"(?:(?:what|which|who)(?:\s+(?:other|external|internal|all))?"
+    r"(?:\s+(?:modules?|files?|packages?|components?|services?|classes?))?"
+    r"|do\s+(?:any|other)\s+(?:modules?|files?|packages?|components?|services?|classes?)"
+    r"|anything|anyone)\s+depends?\s+on)\b",
+    re.IGNORECASE,
+)
+_OUTGOING_DEPS_RE = re.compile(
+    r"\b(?:dependenc(?:y|ies)|depends?\s+on|imports?)\b",
     re.IGNORECASE,
 )
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
@@ -1412,19 +1424,17 @@ def _try_fast_path(
 
         if is_deps:
             q_lower = question.lower()
-            wants_incoming = any(
-                kw in q_lower for kw in ("dependent", "imported by", "used by", "what depends on")
-            )
-            wants_outgoing = any(
-                kw in q_lower for kw in ("dependenc", "depends on", "imports")
-            ) and not wants_incoming
-            if "dependencies and dependents" in q_lower:
-                wants_incoming = wants_outgoing = True
+            wants_incoming = bool(_INCOMING_DEPS_RE.search(q_lower))
+            q_without_incoming = _INCOMING_DEPS_RE.sub(" ", q_lower)
+            wants_outgoing = bool(_OUTGOING_DEPS_RE.search(q_without_incoming))
+            if not wants_incoming and not wants_outgoing:
+                wants_incoming = True
+                wants_outgoing = True
             parts: list[str] = []
-            if wants_outgoing or not wants_incoming:
+            if wants_outgoing:
                 out_str = ", ".join(f"{r['target_module']} (weight={r['weight']})" for r in outgoing)
                 parts.append(f"Module '{mod_id}' depends on: {out_str or 'none'}.")
-            if wants_incoming or not wants_outgoing:
+            if wants_incoming:
                 in_str = ", ".join(f"{r['source_module']} (weight={r['weight']})" for r in incoming)
                 parts.append(f"Modules depending on '{mod_id}': {in_str or 'none'}.")
             raw_ans = " ".join(parts)
@@ -1833,51 +1843,135 @@ def _retrieve_scoped_evidence(
         if not mod_id:
             return []
         with db.connect() as conn:
+            mod_row = conn.execute(
+                "SELECT id, parsing_mode, parser_engine, file_count FROM modules WHERE id = ? AND granularity = ?",
+                (mod_id, granularity),
+            ).fetchone()
             file_rows = conn.execute(
-                "SELECT path, symbols_json FROM module_files WHERE module_id = ? AND granularity = ? ORDER BY path ASC",
+                "SELECT path, language, symbols_json FROM module_files WHERE module_id = ? AND granularity = ? ORDER BY path ASC",
                 (mod_id, granularity),
             ).fetchall()
             mod_paths = [r["path"] for r in file_rows]
             if not mod_paths:
                 return []
-            placeholders = ",".join("?" for _ in mod_paths)
-            commit_rows = conn.execute(
-                f"""
-                SELECT DISTINCT c.sha, c.author_name, c.author_date, c.subject, c.body, c.row_index
-                FROM commits c
-                JOIN commit_files cf ON cf.commit_sha = c.sha
-                WHERE cf.path IN ({placeholders})
-                ORDER BY c.row_index ASC
-                LIMIT ?
-                """,
-                (*mod_paths, profile.max_evidence),
+            outgoing_rows = conn.execute(
+                "SELECT target_module, weight FROM module_dependencies WHERE source_module = ? AND granularity = ? ORDER BY weight DESC, target_module ASC",
+                (mod_id, granularity),
             ).fetchall()
-        evidence = [
-            {
-                "commit_sha": r["sha"],
-                "path": mod_paths[0],
-                "files": mod_paths,
-                "author": r["author_name"],
-                "date": r["author_date"],
-                "subject": r["subject"],
-                "snippet": f"{r['subject']}\n{r['body']}".strip()[:400],
-                "source": "scope_module",
-            }
-            for r in commit_rows
+            incoming_rows = conn.execute(
+                "SELECT source_module, weight FROM module_dependencies WHERE target_module = ? AND granularity = ? ORDER BY weight DESC, source_module ASC",
+                (mod_id, granularity),
+            ).fetchall()
+            placeholders = ",".join("?" for _ in mod_paths)
+            commit_limit = max(0, profile.max_evidence - 1) if profile.max_evidence > 1 else 0
+            commit_rows = (
+                conn.execute(
+                    f"""
+                    SELECT DISTINCT c.sha, c.author_name, c.author_date, c.subject, c.body, c.row_index
+                    FROM commits c
+                    JOIN commit_files cf ON cf.commit_sha = c.sha
+                    WHERE cf.path IN ({placeholders})
+                    ORDER BY c.row_index ASC
+                    LIMIT ?
+                    """,
+                    (*mod_paths, commit_limit),
+                ).fetchall()
+                if commit_limit > 0
+                else []
+            )
+            commit_files_by_sha: dict[str, list[str]] = defaultdict(list)
+            if commit_rows:
+                commit_shas = [r["sha"] for r in commit_rows]
+                sha_placeholders = ",".join("?" for _ in commit_shas)
+                cf_rows = conn.execute(
+                    f"""
+                    SELECT commit_sha, path
+                    FROM commit_files
+                    WHERE commit_sha IN ({sha_placeholders}) AND path IN ({placeholders})
+                    ORDER BY path ASC
+                    """,
+                    (*commit_shas, *mod_paths),
+                ).fetchall()
+                for cf in cf_rows:
+                    commit_files_by_sha[cf["commit_sha"]].append(cf["path"])
+
+        sorted_files = sorted(
+            file_rows,
+            key=lambda r: (_file_priority(r["path"]), r["path"]),
+        )
+        summary_budget = max(400, profile.max_diff_chars // 2)
+        file_lines: list[str] = []
+        budgeted_paths: list[str] = []
+        used_chars = 0
+        for row in sorted_files:
+            try:
+                raw_symbols = json.loads(row["symbols_json"] or "[]")
+            except (TypeError, ValueError):
+                raw_symbols = []
+            symbols = [str(s) for s in raw_symbols if isinstance(s, str) and s.strip()]
+            sym_text = ", ".join(symbols[:10]) if symbols else "(no symbols)"
+            line = f"- {row['path']} [{row['language']}]: {sym_text}"
+            if used_chars + len(line) > summary_budget and file_lines:
+                break
+            file_lines.append(line)
+            budgeted_paths.append(row["path"])
+            used_chars += len(line) + 1
+
+        parsing_mode = mod_row["parsing_mode"] if mod_row else "unknown"
+        outgoing_lines = [
+            f"- depends on {r['target_module']} (weight={r['weight']})"
+            for r in outgoing_rows[:12]
         ]
-        if not evidence:
-            evidence = [
+        incoming_lines = [
+            f"- depended on by {r['source_module']} (weight={r['weight']})"
+            for r in incoming_rows[:12]
+        ]
+        summary_snippet = (
+            f"Module {mod_id} (granularity={granularity}, parsing_mode={parsing_mode}, "
+            f"files={len(file_rows)}, outgoing={len(outgoing_rows)}, incoming={len(incoming_rows)})\n"
+            f"Files & Symbols (showing {len(budgeted_paths)} of {len(file_rows)}):\n"
+            + ("\n".join(file_lines) or "(none)")
+            + "\nOutgoing Dependencies:\n"
+            + ("\n".join(outgoing_lines) or "(none)")
+            + "\nIncoming Dependents:\n"
+            + ("\n".join(incoming_lines) or "(none)")
+        )
+        summary_item: dict[str, Any] = {
+            "commit_sha": None,
+            "path": budgeted_paths[0] if budgeted_paths else None,
+            "files": budgeted_paths,
+            "serialized_paths": budgeted_paths,
+            "subject": f"Module {mod_id} summary ({len(file_rows)} files)",
+            "outgoing_dependencies": [
+                {"target_module": r["target_module"], "weight": r["weight"]}
+                for r in outgoing_rows
+            ],
+            "incoming_dependents": [
+                {"source_module": r["source_module"], "weight": r["weight"]}
+                for r in incoming_rows
+            ],
+            "snippet": summary_snippet,
+            "source": "scope_module_summary",
+        }
+        evidence: list[dict[str, Any]] = [summary_item]
+        for r in commit_rows:
+            touched_in_mod = sorted(
+                commit_files_by_sha.get(r["sha"], []),
+                key=lambda p: (_file_priority(p), p),
+            )
+            evidence.append(
                 {
-                    "commit_sha": None,
-                    "path": r["path"],
-                    "files": [r["path"]],
-                    "symbols": r["symbols_json"],
-                    "snippet": f"Module {mod_id} file {r['path']}",
+                    "commit_sha": r["sha"],
+                    "path": touched_in_mod[0] if touched_in_mod else None,
+                    "files": touched_in_mod,
+                    "author": r["author_name"],
+                    "date": r["author_date"],
+                    "subject": r["subject"],
+                    "snippet": f"{r['subject']}\n{r['body']}".strip()[:400],
                     "source": "scope_module",
                 }
-                for r in file_rows[: profile.max_evidence]
-            ]
-        return evidence
+            )
+        return evidence[: profile.max_evidence]
 
     if scope_type == "file":
         target_path = _normalize_repo_path(str(scope.get("id") or scope.get("path") or ""))
@@ -1912,23 +2006,41 @@ def _retrieve_scoped_evidence(
     return []
 
 
-def _format_evidence_packet(evidence: list[dict[str, Any]]) -> str:
+_MAX_PACKET_HEADER_FILES = 8
+
+
+def _build_evidence_packet(evidence: list[dict[str, Any]]) -> tuple[str, set[str]]:
     blocks: list[str] = []
+    serialized_paths: set[str] = set()
     for idx, ev in enumerate(evidence, start=1):
         sha = ev.get("commit_sha")
-        files = ev.get("files") or ([ev["path"]] if ev.get("path") else [])
+        raw_files = [
+            p
+            for p in (ev.get("files") or ([ev["path"]] if ev.get("path") else []))
+            if isinstance(p, str) and p
+        ]
+        shown_files = raw_files[:_MAX_PACKET_HEADER_FILES]
         header_parts = [f"[{idx}]"]
         if sha:
             header_parts.append(f"commit:{sha}")
-        if files:
-            header_parts.append("files:" + ", ".join(files[:8]))
+        if shown_files:
+            header_parts.append("files:" + ", ".join(shown_files))
+            serialized_paths.update(shown_files)
         if ev.get("author"):
             header_parts.append(f"author:{ev['author']}")
         if ev.get("date"):
             header_parts.append(f"date:{ev['date']}")
         snippet = (ev.get("snippet") or ev.get("subject") or "").strip()
+        for sp in ev.get("serialized_paths") or ():
+            if isinstance(sp, str) and sp and sp in snippet:
+                serialized_paths.add(sp)
         blocks.append(f"{' | '.join(header_parts)}\n{snippet}")
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks), serialized_paths
+
+
+def _format_evidence_packet(evidence: list[dict[str, Any]]) -> str:
+    packet_block, _ = _build_evidence_packet(evidence)
+    return packet_block
 
 
 def _format_history(history: list[dict[str, str]]) -> str:
@@ -1994,16 +2106,8 @@ def _prepare_chat(
         )
 
     allowed_shas = {ev["commit_sha"] for ev in evidence if ev.get("commit_sha")}
-    allowed_paths: set[str] = set()
-    for ev in evidence:
-        if ev.get("path"):
-            allowed_paths.add(ev["path"])
-        for p in ev.get("files") or []:
-            if p:
-                allowed_paths.add(p)
-
     history_block = _format_history(history)
-    packet_block = _format_evidence_packet(evidence)
+    packet_block, allowed_paths = _build_evidence_packet(evidence)
     user_parts: list[str] = []
     if history_block:
         user_parts.append(f"CONVERSATION HISTORY:\n{history_block}")

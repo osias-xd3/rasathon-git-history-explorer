@@ -287,6 +287,10 @@ def validate_packet_citations(
             seen_stripped.add(label)
             stripped_unverified.append(label)
 
+    sentinel = "\x00__STRIPPED_CITATION__\x00"
+    while sentinel in text:
+        sentinel += "_"
+
     def resolve_path(raw_path: str) -> str | None:
         candidate = raw_path.strip()
         if candidate in path_set:
@@ -299,7 +303,7 @@ def validate_packet_citations(
         resolved = _resolve_sha(raw_val, sha_lookup)
         if resolved is None:
             record_stripped(f"commit:{raw_val}")
-            return ""
+            return sentinel
         label = resolved[:7] if len(resolved) >= 7 else resolved
         record_verified("commit", resolved, label)
         display_sha = (
@@ -311,7 +315,7 @@ def validate_packet_citations(
         resolved_path = resolve_path(raw_val)
         if resolved_path is None:
             record_stripped(f"file:{raw_val}")
-            return ""
+            return sentinel
         record_verified("file", resolved_path, resolved_path)
         return f"{tick}[file:{resolved_path}]{tick}"
 
@@ -334,14 +338,24 @@ def validate_packet_citations(
         if raw_val in sha_lookup:
             return match.group(0)
         record_stripped(f"commit:{raw_val}")
-        return ""
+        return sentinel
 
     cleaned = _BRACKETED_TAG_RE.sub(replace_bracketed, text)
     cleaned = _UNBRACKETED_COMMIT_RE.sub(replace_unbracketed_commit, cleaned)
     cleaned = _UNBRACKETED_FILE_RE.sub(replace_unbracketed_file, cleaned)
     cleaned = _BARE_FULL_SHA_RE.sub(replace_bare_sha, cleaned)
 
-    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    # Remove parenthesized groups ONLY when they became empty due to stripped citations
+    # (never alter valid function-call syntax like withRetry(), main(), listUsers()).
+    esc_sentinel = re.escape(sentinel)
+    cleaned = re.sub(
+        rf"\(\s*{esc_sentinel}(?:\s*(?:[,;/]|\band\b)\s*{esc_sentinel}|\s+{esc_sentinel})*\s*\)",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(rf"\s*[,;]\s*{esc_sentinel}", "", cleaned)
+    cleaned = re.sub(rf"{esc_sentinel}\s*[,;]\s*", "", cleaned)
+    cleaned = cleaned.replace(sentinel, "")
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)

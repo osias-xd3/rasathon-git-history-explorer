@@ -394,3 +394,35 @@ def test_distinct_author_committer_dates_and_shared_tip_branches(tmp_path: Path)
     assert commit["committer_date"] == "2026-02-20T12:30:00Z"
     assert commit["author_date"] != commit["committer_date"]
     assert commit["branches"] == ["main", "release/v1"]
+
+
+def test_tag_sharing_branch_name_does_not_corrupt_branch_names(tmp_path: Path):
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-b", "main")
+    _git(work, "config", "user.email", "dev@example.com")
+    _git(work, "config", "user.name", "Dev")
+
+    (work / "app.py").write_text("x = 1\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "initial on main")
+    _git(work, "tag", "main")
+
+    _git(work, "checkout", "-b", "feat/v1")
+    (work / "feat.py").write_text("y = 2\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "feat commit")
+    _git(work, "tag", "feat/v1")
+    _git(work, "checkout", "main")
+
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "clone", "--bare", str(work), str(bare)], check=True, capture_output=True)
+
+    data = extract_git_history(bare, max_branches=25, max_commits_per_branch=500, max_total_commits=2000)
+    assert data.default_branch == "main"
+    branch_names = [b["name"] for b in data.branches]
+    assert set(branch_names) == {"main", "feat/v1"}
+    assert not any(name.startswith("heads/") for name in branch_names)
+    tip_by_subject = {c["subject"]: c for c in data.commits}
+    assert "feat/v1" in tip_by_subject["feat commit"]["branches"]
+    assert "main" in tip_by_subject["initial on main"]["branches"]

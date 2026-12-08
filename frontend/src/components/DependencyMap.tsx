@@ -346,6 +346,8 @@ export function DependencyMap({
             nodes={nodes}
             edges={edges}
             nodeTypes={NODE_TYPES}
+            nodesDraggable={false}
+            nodesConnectable={false}
             fitView
             fitViewOptions={{ padding: 0.2 }}
             minZoom={0.2}

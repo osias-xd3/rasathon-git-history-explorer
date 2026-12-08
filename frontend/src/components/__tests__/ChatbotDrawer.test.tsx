@@ -150,4 +150,37 @@ describe("ChatbotDrawer", () => {
     fireEvent.click(toggleBtn);
     expect(screen.getByText(/Add exponential backoff/i)).toBeInTheDocument();
   });
+
+  test("blocks same-tick double submit while stream is starting", async () => {
+    let resolveStream!: () => void;
+    mockedApi.streamChat.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStream = resolve;
+        }),
+    );
+
+    render(
+      <ChatbotDrawer
+        repoId="r1"
+        scope={{ type: "repo" }}
+        onJumpCommit={vi.fn()}
+        onJumpFile={vi.fn()}
+        onClearScope={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText(/ask a question/i);
+    const form = input.closest("form")!;
+    fireEvent.change(input, { target: { value: "Explain this change" } });
+
+    // Fire two submits in the same synchronous tick before React flushes state updates
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    await waitFor(() => expect(mockedApi.streamChat).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      resolveStream?.();
+    });
+  });
 });

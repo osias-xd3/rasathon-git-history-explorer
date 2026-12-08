@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as api from "../../api/client";
 import { App } from "../../App";
 import { EvolutionStudioPanel } from "../EvolutionStudioPanel";
@@ -783,5 +783,119 @@ describe("EvolutionStudioPanel & LearningPathPanel", () => {
         expect.any(AbortSignal),
       ),
     );
+  });
+
+  it("preserves clicked touched_modules selection while module list loads and clears loading spinner when aborting granularity toggle", async () => {
+    mockedApi.compareBranches.mockResolvedValue(makeBranchComparison());
+
+    let resolveSubDeps!: (val: DependencyGraphResponse) => void;
+    let resolveTopDeps!: (val: DependencyGraphResponse) => void;
+    mockedApi.getDependencies.mockImplementation((_repoId, gran = "submodule") => {
+      if (gran === "submodule") {
+        return new Promise((res) => {
+          resolveSubDeps = res;
+        });
+      }
+      return new Promise((res) => {
+        resolveTopDeps = res;
+      });
+    });
+
+    let rejectOrNeverSubEvo: (() => void) | null = null;
+    mockedApi.getModuleEvolution.mockImplementation(
+      (_repoId, moduleId, granularity = "submodule", signal) => {
+        if (granularity === "submodule" && moduleId === "src/core") {
+          return new Promise((_res, rej) => {
+            rejectOrNeverSubEvo = () => rej(new DOMException("Aborted", "AbortError"));
+            signal?.addEventListener("abort", () => {
+              rej(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+        return Promise.resolve({
+          ...makeModuleEvolution(),
+          module_id: moduleId,
+          module_name: moduleId,
+          granularity,
+        });
+      },
+    );
+
+    render(
+      <EvolutionStudioPanel
+        repoId="repo-1"
+        branches={BRANCHES}
+        modules={[]}
+        knownFiles={["src/app/main.py"]}
+        onSelectCommit={vi.fn()}
+        onExplainBranchDiff={vi.fn()}
+        onAskChatbot={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /src\/core/i })).toBeInTheDocument(),
+    );
+
+    // Click touched module chip "src/core" BEFORE submodule list resolves (modules prop is empty)
+    fireEvent.click(screen.getByRole("button", { name: /src\/core/i }));
+    await waitFor(() =>
+      expect(mockedApi.getDependencies).toHaveBeenCalledWith(
+        "repo-1",
+        "submodule",
+        expect.any(AbortSignal),
+      ),
+    );
+
+    act(() => {
+      resolveSubDeps({
+        repo_id: "repo-1",
+        granularity: "submodule",
+        modules: MODULES,
+        module_files: [],
+        dependencies: [],
+      });
+    });
+
+    // Must preserve clicked "src/core" rather than falling back to filteredModules[0] ("src/app")
+    await waitFor(() =>
+      expect(mockedApi.getModuleEvolution).toHaveBeenCalledWith(
+        "repo-1",
+        "src/core",
+        "submodule",
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(mockedApi.getModuleEvolution).not.toHaveBeenCalledWith(
+      "repo-1",
+      "src/app",
+      "submodule",
+      expect.anything(),
+    );
+    expect(screen.getByText(/Loading module evolution timeline/i)).toBeInTheDocument();
+
+    // Toggle to Top-Level while getModuleEvolution is in flight, and top_level returns []
+    fireEvent.click(screen.getByRole("button", { name: "Top-Level" }));
+    expect(
+      screen.queryByText(/Loading module evolution timeline/i),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      resolveTopDeps({
+        repo_id: "repo-1",
+        granularity: "top_level",
+        modules: [],
+        module_files: [],
+        dependencies: [],
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByText(/No modules indexed yet for this repository/i)).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByText(/Loading module evolution timeline/i),
+    ).not.toBeInTheDocument();
+    void rejectOrNeverSubEvo;
   });
 });

@@ -1,11 +1,14 @@
 """Shared FastAPI route dependencies for repository and settings access."""
 
+import asyncio
 from pathlib import Path
+from typing import Any
+from weakref import WeakKeyDictionary
 
 from fastapi import Depends, HTTPException, Request
 
 from app.ai.llm_client import LLMClient
-from app.config import Settings
+from app.config import ProviderProfile, Settings
 from app.ingestion.pipeline import IngestionManager, RepoNotFoundError
 from app.storage.db import RepoDatabase
 
@@ -15,13 +18,45 @@ def get_settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
-def get_llm_client(
+def get_shared_llm_semaphore(app: Any, profile: ProviderProfile) -> asyncio.Semaphore:
+    """Return the shared per-loop LLM semaphore matching the active concurrency profile."""
+    registry: (
+        WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, int], asyncio.Semaphore]]
+        | None
+    ) = getattr(app.state, "llm_semaphores", None)
+    if registry is None:
+        registry = WeakKeyDictionary()
+        app.state.llm_semaphores = registry
+    loop = asyncio.get_running_loop()
+    per_loop = registry.get(loop)
+    if per_loop is None:
+        per_loop = {}
+        registry[loop] = per_loop
+    limit = max(1, profile.max_concurrent)
+    key = (profile.name, limit)
+    semaphore = per_loop.get(key)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(limit)
+        per_loop[key] = semaphore
+    return semaphore
+
+
+def reset_llm_semaphores(app: Any) -> None:
+    """Clear cached LLM semaphores so subsequent requests pick up updated profile limits."""
+    registry = getattr(app.state, "llm_semaphores", None)
+    if registry is not None:
+        registry.clear()
+
+
+async def get_llm_client(
     request: Request,
     settings: Settings = Depends(get_settings),
 ) -> LLMClient:
-    """Build an LLMClient bound to the current runtime Settings (and optional test transport)."""
+    """Build an LLMClient bound to runtime Settings, optional test transport, and shared semaphore."""
     transport = getattr(request.app.state, "llm_transport", None)
-    return LLMClient(settings, transport=transport)
+    profile = settings.active_profile()
+    semaphore = get_shared_llm_semaphore(request.app, profile)
+    return LLMClient(settings, transport=transport, semaphore=semaphore)
 
 
 def get_ingestion_manager(request: Request) -> IngestionManager:

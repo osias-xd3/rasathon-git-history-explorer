@@ -662,4 +662,148 @@ describe("App workspace state safety", () => {
     expect(screen.getAllByLabelText("Co-Change Coupling")).toHaveLength(1);
     expect(screen.getAllByLabelText("Module Ownership and Single-Owner Areas")).toHaveLength(1);
   });
+
+  test("resets commitsLoading on aborted commit load and clears stale cross-filters on jumpToFile and author filter", async () => {
+    const repoReady = makeRepo("repo-1", "alpha", "ready");
+    const repoFailed = makeRepo("repo-2", "broken", "error");
+    mockedApi.listRepos.mockResolvedValue([repoReady, repoFailed]);
+    mockedApi.getRepo.mockImplementation(async (id) =>
+      id === "repo-1" ? repoReady : repoFailed,
+    );
+
+    let callCount = 0;
+    mockedApi.listCommits.mockImplementation(async (_repoId, _filters, signal) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return makeCommits("aaa");
+      }
+      if (callCount === 2) {
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      return makeCommits("aaa");
+    });
+
+    const healthPayload: CodeHealthResponse = {
+      repo_id: "repo-1",
+      file_hotspots: [
+        {
+          path: "src/app.ts",
+          module_id: "src",
+          commit_count: 2,
+          additions: 10,
+          deletions: 2,
+          total_churn: 12,
+          recent_30d_commits: 1,
+          recent_90d_commits: 2,
+          last_commit_at: "2026-01-02T00:00:00Z",
+          on_default_branch: true,
+        },
+      ],
+      module_hotspots: [],
+      co_changes: [],
+      module_ownership: [
+        {
+          module_id: "src",
+          module_name: "src",
+          total_commits: 2,
+          total_lines_touched: 12,
+          top_author_name: "Alice",
+          top_author_email: "alice@example.com",
+          top_author_commits: 2,
+          top_author_share: 1.0,
+          is_single_owner: true,
+          label: "Single-Owner Area",
+          last_commit_at: "2026-01-02T00:00:00Z",
+          authors: [
+            {
+              author_email: "alice@example.com",
+              author_name: "Alice",
+              commits: 2,
+              commit_share: 1.0,
+              lines_touched: 12,
+              last_commit_at: "2026-01-02T00:00:00Z",
+            },
+          ],
+        },
+      ],
+      single_owner_areas: [],
+      metadata: {
+        bulk_commit_file_limit: 30,
+        excluded_bulk_commits: 0,
+        min_co_change_support: 2,
+        min_owner_commits: 5,
+        single_owner_threshold: 0.8,
+        head_commit_date: "2026-01-02T00:00:00Z",
+        total_commits_analyzed: 2,
+      },
+    };
+    mockedApi.getCodeHealth.mockResolvedValue(healthPayload);
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
+
+    // 1. Trigger a file filter, then jump to author filter -> file_path must be cleared
+    fireEvent.click(screen.getByRole("button", { name: /Code Health/i }));
+    await waitFor(() => expect(screen.getByText("src/app.ts")).toBeInTheDocument());
+    fireEvent.click(screen.getByTitle("Jump to commit history for src/app.ts"));
+    await waitFor(() => expect(mockedApi.listCommits).toHaveBeenCalledTimes(2));
+    expect(mockedApi.listCommits).toHaveBeenLastCalledWith(
+      "repo-1",
+      { limit: 100, offset: 0, file_path: "src/app.ts" },
+      expect.any(AbortSignal),
+    );
+
+    // 2. Abort in-flight listCommits by switching to a failed repo -> commitsLoading must reset
+    fireEvent.change(screen.getByLabelText(/recent repositories/i), {
+      target: { value: "repo-2" },
+    });
+    await waitFor(() =>
+      expect(screen.getByText(/Repository ingestion failed — commit graph is unavailable/i)).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/Loading commit graph/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No commits match the active filters/i)).not.toBeInTheDocument();
+
+    // 3. Switch back to repo-1, jump to file then filter by author -> cross-filters reset cleanly
+    fireEvent.change(screen.getByLabelText(/recent repositories/i), {
+      target: { value: "repo-1" },
+    });
+    await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText(/branch filter/i), { target: { value: "main" } });
+    await waitFor(() =>
+      expect(mockedApi.listCommits).toHaveBeenLastCalledWith(
+        "repo-1",
+        expect.objectContaining({ branch: "main" }),
+        expect.any(AbortSignal),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Code Health/i }));
+    await waitFor(() => expect(screen.getByText("src/app.ts")).toBeInTheDocument());
+    fireEvent.click(screen.getByTitle("Jump to commit history for src/app.ts"));
+    await waitFor(() =>
+      expect(mockedApi.listCommits).toHaveBeenLastCalledWith(
+        "repo-1",
+        { limit: 100, offset: 0, file_path: "src/app.ts" },
+        expect.any(AbortSignal),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Code Health/i }));
+    await waitFor(() =>
+      expect(screen.getByTitle("Filter Commit Graph by alice@example.com")).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByTitle("Filter Commit Graph by alice@example.com"));
+    await waitFor(() =>
+      expect(mockedApi.listCommits).toHaveBeenLastCalledWith(
+        "repo-1",
+        { limit: 100, offset: 0, author_email: "alice@example.com" },
+        expect.any(AbortSignal),
+      ),
+    );
+  });
 });

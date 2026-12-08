@@ -331,7 +331,7 @@ export function ChatbotDrawer({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = question.trim();
-    if (!repoId || !trimmed || streaming) return;
+    if (!repoId || !trimmed || streaming || streamAbortRef.current) return;
 
     const history: ChatHistoryMessage[] = messages
       .filter((msg) => !msg.error && (msg.content ?? msg.answer ?? "").trim())

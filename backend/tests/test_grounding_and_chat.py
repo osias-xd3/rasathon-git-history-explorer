@@ -1,5 +1,6 @@
 """Tests for grounded commit/range/module explanations, SQLite fast-paths, pickaxe chat, and HTTP/SSE endpoints."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,13 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from app.ai.grounding import answer_chat, explain_commit, explain_module, explain_range
+from app.ai.grounding import (
+    _prepare_chat,
+    answer_chat,
+    explain_commit,
+    explain_module,
+    explain_range,
+)
 from app.ai.llm_client import LLMUnavailableError
 from app.analysis.dependency_mapper import build_dependency_maps, persist_dependencies_and_fts
 from app.config import ProviderProfile, Settings
@@ -834,3 +841,292 @@ async def test_review_fixes_regression_suite(tmp_path, monkeypatch):
     assert commit_why.mode == "llm"
     assert "step_85" in captured_prompts[0]
     assert len(commit_why.evidence[0]["snippet"]) > 1500
+
+
+@pytest.mark.asyncio
+async def test_shared_llm_semaphore_serializes_concurrent_http_requests(tmp_path: Path):
+    work = tmp_path / "sample_concurrent"
+    shas = _init_sample_work_repo(work)
+
+    in_flight = 0
+    max_in_flight = 0
+
+    class SlowOllamaStream(httpx.AsyncByteStream):
+        def __init__(self, body_text: str) -> None:
+            self._body_text = body_text
+            self._closed = False
+            self._gen = self._iterate()
+
+        async def _iterate(self):
+            await asyncio.sleep(0.04)
+            yield (
+                json.dumps(
+                    {
+                        "message": {"content": self._body_text},
+                        "done": True,
+                        "prompt_eval_count": 10,
+                        "eval_count": 5,
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+
+        async def __aiter__(self):
+            async for chunk in self._gen:
+                yield chunk
+
+        async def aclose(self) -> None:
+            nonlocal in_flight
+            if not self._closed:
+                self._closed = True
+                in_flight -= 1
+                await self._gen.aclose()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, max_in_flight
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen2.5-coder:3b"}]})
+        if request.url.path == "/api/chat":
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            payload = json.loads(request.content.decode("utf-8"))
+            if payload.get("format") == "json":
+                body = json.dumps(
+                    {
+                        "what_changed": f"Updated [file:src/retry.py] in [commit:{shas['retry'][:7]}].",
+                        "stated_why_quote": None,
+                        "cited_files": ["src/retry.py"],
+                    }
+                )
+            else:
+                body = f"Retry was added in [commit:{shas['retry']}] at [file:src/retry.py]."
+            return httpx.Response(200, stream=SlowOllamaStream(body))
+        return httpx.Response(404)
+
+    app = create_app(Settings(data_dir=tmp_path / "data", llm_model="qwen2.5-coder:3b"))
+    app.state.llm_transport = httpx.MockTransport(handler)
+    repo_id = app.state.ingestion_manager.ingest_local_bare_sync(work)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        r1, r2 = await asyncio.gather(
+            client.post(
+                f"/api/repos/{repo_id}/chat",
+                json={"question": "When was retry added?", "scope": {"type": "repo"}, "history": []},
+            ),
+            client.post(
+                f"/api/repos/{repo_id}/commits/{shas['retry']}/explain",
+                json={"force": True},
+            ),
+        )
+        assert r1.status_code == 200 and r2.status_code == 200
+        assert max_in_flight == 1
+
+        # Switching to :14b resets shared semaphore to max_concurrent=3
+        put_res = await client.put("/api/settings/llm", json={"llm_model": "qwen2.5-coder:14b"})
+        assert put_res.status_code == 200
+        in_flight = 0
+        max_in_flight = 0
+
+        r3, r4 = await asyncio.gather(
+            client.post(
+                f"/api/repos/{repo_id}/chat",
+                json={"question": "When was retry added?", "scope": {"type": "repo"}, "history": []},
+            ),
+            client.post(
+                f"/api/repos/{repo_id}/commits/{shas['multi_file']}/explain",
+                json={"force": True},
+            ),
+        )
+        assert r3.status_code == 200 and r4.status_code == 200
+        assert max_in_flight == 2
+
+
+@pytest.mark.asyncio
+async def test_module_chat_10plus_files_includes_summary_and_aligns_serialized_packet_paths(
+    tmp_path: Path,
+):
+    work = tmp_path / "bigmod_repo"
+    work.mkdir(parents=True)
+    _git(work, "init", "-b", "main")
+    _git(work, "config", "user.name", "Alice Dev")
+    _git(work, "config", "user.email", "alice@example.com")
+
+    (work / "src" / "helper").mkdir(parents=True)
+    (work / "src" / "helper" / "__init__.py").write_text("")
+    (work / "src" / "helper" / "util.py").write_text("def help_fn():\n    return 1\n")
+
+    (work / "src" / "bigmod").mkdir(parents=True)
+    (work / "src" / "bigmod" / "__init__.py").write_text("")
+    for idx in range(11):
+        prefix = "from src.helper.util import help_fn\n\n" if idx == 0 else ""
+        (work / "src" / "bigmod" / f"f{idx:02d}.py").write_text(
+            f"{prefix}def sym_{idx:02d}():\n    return {idx}\n"
+        )
+
+    (work / "src" / "caller").mkdir(parents=True)
+    (work / "src" / "caller" / "__init__.py").write_text("")
+    (work / "src" / "caller" / "entry.py").write_text(
+        "from src.bigmod.f00 import sym_00\n\ndef run():\n    return sym_00()\n"
+    )
+
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "Initial 12-file module")
+    init_sha = _git(work, "rev-parse", "HEAD")
+
+    (work / "src" / "bigmod" / "f00.py").write_text(
+        "from src.helper.util import help_fn\n\ndef sym_00():\n    return help_fn() + 1\n"
+    )
+    _git(work, "add", "src/bigmod/f00.py")
+    _git(work, "commit", "-m", "Refine f00 in bigmod")
+    second_sha = _git(work, "rev-parse", "HEAD")
+
+    bare_dir = tmp_path / "bigmod_bare.git"
+    subprocess.run(["git", "clone", "--bare", str(work), str(bare_dir)], check=True, capture_output=True)
+
+    db = RepoDatabase(tmp_path / "bigmod.db")
+    db.init_schema()
+    extracted = extract_git_history(bare_dir, max_branches=25, max_commits_per_branch=500, max_total_commits=2000)
+    persist_git_history(db, extracted)
+    file_paths, blobs = read_head_tree_and_blobs(bare_dir)
+    maps = build_dependency_maps(file_paths, blobs)
+    persist_dependencies_and_fts(db, maps, blobs)
+
+    # Tight budget forces summary truncation below 12 files, while init_sha touched all 12 files (>8 cap)
+    tight_prof = ProviderProfile(
+        name="tight", max_diff_chars=400, num_ctx=4096, max_evidence=6, max_concurrent=1
+    )
+    prep = _prepare_chat(
+        db,
+        bare_dir,
+        "How does this module work?",
+        {"type": "module", "id": "src/bigmod", "granularity": "submodule"},
+        [],
+        tight_prof,
+    )
+    assert prep.immediate_response is None
+    assert prep.evidence[0]["source"] == "scope_module_summary"
+    assert any(d["target_module"] == "src/helper" for d in prep.evidence[0]["outgoing_dependencies"])
+    assert any(d["source_module"] == "src/caller" for d in prep.evidence[0]["incoming_dependents"])
+    assert "src/helper" in prep.user_prompt
+    assert "src/caller" in prep.user_prompt
+    assert "sym_00" in prep.user_prompt
+
+    commit_items = {ev["commit_sha"]: ev for ev in prep.evidence if ev.get("commit_sha")}
+    assert second_sha in commit_items and init_sha in commit_items
+    assert commit_items[second_sha]["files"] == ["src/bigmod/f00.py"]
+
+    # Every allowed path MUST be serialized in the Evidence Packet; unserialized f10.py must be excluded
+    assert len(prep.allowed_paths) < 12
+    assert "src/bigmod/f10.py" not in prep.user_prompt
+    assert "src/bigmod/f10.py" not in prep.allowed_paths
+    for allowed_path in prep.allowed_paths:
+        assert allowed_path in prep.user_prompt
+
+    class CitingUnserializedLLM:
+        async def generate_complete(self, *a, **kw):
+            return type(
+                "R",
+                (),
+                {
+                    "text": (
+                        f"Uses [file:src/bigmod/f00.py] in [commit:{second_sha}] "
+                        "and unserialized [file:src/bigmod/f10.py]."
+                    ),
+                    "prompt_eval_count": 20,
+                    "eval_count": 10,
+                    "cancelled": False,
+                },
+            )()
+
+    res = await answer_chat(
+        db,
+        bare_dir,
+        "How does this module work?",
+        {"type": "module", "id": "src/bigmod", "granularity": "submodule"},
+        [],
+        CitingUnserializedLLM(),
+        tight_prof,
+    )
+    assert "src/bigmod/f00.py" in res.answer
+    assert "src/bigmod/f10.py" not in res.answer
+    assert "file:src/bigmod/f10.py" in res.stripped_unverified
+
+
+@pytest.mark.asyncio
+async def test_module_dependency_fast_path_singular_and_compound_queries(tmp_path: Path):
+    db, bare_dir, _ = _make_indexed_test_repo(tmp_path)
+    prof = ProviderProfile(
+        name="small", max_diff_chars=6000, num_ctx=4096, max_evidence=6, max_concurrent=1
+    )
+
+    class OfflineLLM:
+        async def generate_complete(self, *a, **kw):
+            raise LLMUnavailableError("offline")
+
+    # Singular outgoing "depend on" & "imports"
+    out_singular = await answer_chat(
+        db,
+        bare_dir,
+        "What does this module depend on?",
+        {"type": "module", "id": "src/sub", "granularity": "submodule"},
+        [],
+        OfflineLLM(),
+        prof,
+    )
+    assert out_singular.mode == "fast_path"
+    assert "Module 'src/sub' depends on:" in out_singular.answer
+    assert "Modules depending on 'src/sub':" not in out_singular.answer
+
+    out_imports = await answer_chat(
+        db,
+        bare_dir,
+        "What does this module import?",
+        {"type": "module", "id": "src/sub", "granularity": "submodule"},
+        [],
+        OfflineLLM(),
+        prof,
+    )
+    assert out_imports.mode == "fast_path"
+    assert "Module 'src/sub' depends on:" in out_imports.answer
+    assert "Modules depending on 'src/sub':" not in out_imports.answer
+
+    # Singular incoming "depend on", "used by", "imported by"
+    for q in (
+        "Which modules depend on this module?",
+        "What modules depend on this module?",
+        "What is it used by?",
+        "What is this module imported by?",
+    ):
+        inc = await answer_chat(
+            db,
+            bare_dir,
+            q,
+            {"type": "module", "id": "src", "granularity": "submodule"},
+            [],
+            OfflineLLM(),
+            prof,
+        )
+        assert inc.mode == "fast_path"
+        assert "Modules depending on 'src':" in inc.answer
+        assert "src/sub" in inc.answer
+        assert "Module 'src' depends on:" not in inc.answer
+
+    # Compound queries returning BOTH outgoing and incoming sections
+    for q in (
+        "What are the dependencies of this module, and what is it used by?",
+        "What does this module depend on, and which modules depend on it?",
+    ):
+        both = await answer_chat(
+            db,
+            bare_dir,
+            q,
+            {"type": "module", "id": "src/sub", "granularity": "submodule"},
+            [],
+            OfflineLLM(),
+            prof,
+        )
+        assert both.mode == "fast_path"
+        assert "Module 'src/sub' depends on:" in both.answer
+        assert "Modules depending on 'src/sub':" in both.answer

@@ -121,4 +121,29 @@ describe("CommitMetroGraph", () => {
     });
     expect(onFilterChange).toHaveBeenCalledWith(expect.objectContaining({ branch: "main" }));
   });
+
+  test("shows ingestion and error states instead of misleading filter empty message", () => {
+    const { rerender } = render(
+      <CommitMetroGraph
+        commits={[]}
+        ingesting={true}
+        repoStatus="cloning"
+        onSelectCommit={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Analyzing repository/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No commits match the active filters/i)).not.toBeInTheDocument();
+
+    rerender(
+      <CommitMetroGraph
+        commits={[]}
+        ingesting={false}
+        repoStatus="error"
+        ingestionError="Clone failed"
+        onSelectCommit={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Repository ingestion failed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No commits match the active filters/i)).not.toBeInTheDocument();
+  });
 });
