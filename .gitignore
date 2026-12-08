@@ -8,6 +8,7 @@ venv/
 # Node / Frontend
 node_modules/
 .vite/
+*.tsbuildinfo
 
 # App runtime data & logs
 data/
