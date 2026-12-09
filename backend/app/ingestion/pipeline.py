@@ -126,12 +126,14 @@ def _extract_and_persist_git(
 def _map_repo_dependencies(
     bare_dir: Path,
     default_branch: str,
-) -> tuple[dict[str, DependencyMapResult], dict[str, bytes]]:
+    requested_branch: str | None = None,
+) -> tuple[dict[str, DependencyMapResult], dict[str, bytes], int]:
     if not _ensure_head_resolvable(bare_dir, default_branch):
-        return build_dependency_maps(set(), {}), {}
-    file_paths, blobs = read_head_tree_and_blobs(bare_dir)
+        return build_dependency_maps(set(), {}), {}, 0
+    tree_ref = f"refs/heads/{requested_branch}" if requested_branch else "HEAD"
+    file_paths, blobs = read_head_tree_and_blobs(bare_dir, tree_ref=tree_ref)
     maps = build_dependency_maps(file_paths, blobs)
-    return maps, blobs
+    return maps, blobs, len(file_paths - blobs.keys())
 
 
 def _compute_insights(
@@ -329,7 +331,13 @@ def _notify_job_done(job: _JobState) -> None:
         subs = list(job.subscribers)
     for sub_loop, queue in subs:
         with suppress(RuntimeError):
-            sub_loop.call_soon_threadsafe(queue.put_nowait, None)
+            sub_loop.call_soon_threadsafe(_queue_latest, queue, None)
+
+
+def _queue_latest(queue: asyncio.Queue[dict[str, Any] | None], event: dict[str, Any] | None) -> None:
+    if queue.full():
+        queue.get_nowait()
+    queue.put_nowait(event)
 
 
 def _ensure_not_cancelled(job: _JobState) -> None:
@@ -393,11 +401,26 @@ class IngestionManager:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._jobs: dict[str, _JobState] = {}
+        self._ingestion_slots = threading.BoundedSemaphore(2)
         self._lifespan_loop: asyncio.AbstractEventLoop | None = None
 
     def bind_lifespan_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
         """Bind or clear the persistent ASGI lifespan event loop."""
         self._lifespan_loop = loop
+        if self.index_root.is_dir():
+            for db_file in self.index_root.glob("*.db"):
+                db = RepoDatabase(db_file)
+                with db.connect() as conn:
+                    rows = conn.execute(
+                        "SELECT id FROM repos WHERE status NOT IN ('ready', 'error')"
+                    ).fetchall()
+                for row in rows:
+                    if row["id"] not in self._jobs:
+                        _upsert_job_status(
+                            db, row["id"], "error", 0,
+                            "Ingestion was interrupted. Delete this entry and import the repository again.",
+                            error_code="clone_failed", repo_status="error",
+                        )
 
     @property
     def repos_root(self) -> Path:
@@ -433,7 +456,7 @@ class IngestionManager:
     def start_ingestion(self, raw_url: str, allow_oversized: bool = False) -> str:
         """Validate a public GitHub URL and launch asynchronous ingestion."""
         normalized = normalize_github_url(raw_url)
-        repo_id = f"{normalized.repo_slug}-{uuid4().hex[:8]}"
+        repo_id = f"repo-{uuid4().hex}"
         effective_oversized = bool(allow_oversized or self.settings.allow_oversized_repos)
         max_size_mb = (
             self.settings.hard_max_repo_size_mb
@@ -566,13 +589,15 @@ class IngestionManager:
         with job.lock:
             if job.cancel_requested:
                 return
-            job.events.append(event)
+            job.events[:] = [event]
             if stage in _TERMINAL_STAGES:
                 job.done = True
             subs = list(job.subscribers)
         for sub_loop, queue in subs:
             with suppress(RuntimeError):
-                sub_loop.call_soon_threadsafe(queue.put_nowait, event)
+                sub_loop.call_soon_threadsafe(_queue_latest, queue, event)
+        if stage in _TERMINAL_STAGES and self._jobs.get(repo_id) is job:
+            self._jobs.pop(repo_id, None)
 
     async def _run_ingestion(
         self,
@@ -583,9 +608,17 @@ class IngestionManager:
         db: RepoDatabase,
     ) -> None:
         bare_dir = self.get_bare_dir(repo_id)
+        slot_acquired = False
         try:
+            while not self._ingestion_slots.acquire(blocking=False):
+                _ensure_not_cancelled(job)
+                await asyncio.sleep(0.1)
+            slot_acquired = True
             _ensure_not_cancelled(job)
-            await preflight_ls_remote(clone_url, allow_local_file_scheme=False)
+            refs = await preflight_ls_remote(clone_url, allow_local_file_scheme=False)
+            requested_branch = _read_repo_summary(db)["requested_branch"]
+            if requested_branch and f"refs/heads/{requested_branch}" not in refs:
+                raise IngestionError("invalid_url", f"Branch {requested_branch!r} does not exist.")
             _ensure_not_cancelled(job)
 
             self._publish_stage(
@@ -653,8 +686,8 @@ class IngestionManager:
                 detail="Analyzing source imports and module dependencies...",
                 repo_status="mapping_dependencies",
             )
-            maps, blobs = await _run_in_tracked_thread(
-                job, _map_repo_dependencies, bare_dir, extracted.default_branch
+            maps, blobs, skipped_blob_count = await _run_in_tracked_thread(
+                job, _map_repo_dependencies, bare_dir, extracted.default_branch, requested_branch
             )
             _ensure_not_cancelled(job)
 
@@ -685,6 +718,11 @@ class IngestionManager:
             _ensure_not_cancelled(job)
 
             limits_applied = list(extracted.limits_applied)
+            if skipped_blob_count:
+                limits_applied.append(
+                    f"{skipped_blob_count} source-tree files exceeded the 250 KB analysis limit; "
+                    "their imports and content were not analyzed."
+                )
             default_limit_bytes = self.settings.max_repo_size_mb * 1024 * 1024
             if bare_size_bytes > default_limit_bytes:
                 limits_applied.append(
@@ -741,6 +779,9 @@ class IngestionManager:
                     error_code="clone_failed",
                     repo_status="error",
                 )
+        finally:
+            if slot_acquired:
+                self._ingestion_slots.release()
 
     async def stream_progress(self, repo_id: str) -> AsyncIterator[dict[str, Any]]:
         """Yield SSE progress dicts for ``repo_id`` until a terminal stage."""
@@ -761,7 +802,7 @@ class IngestionManager:
             return
 
         sub_loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=1)
         with job.lock:
             snapshot = list(job.events)
             already_done = job.done
@@ -824,7 +865,7 @@ class IngestionManager:
         )
 
         extracted = _extract_and_persist_git(db, bare_dir, self.settings)
-        maps, blobs = _map_repo_dependencies(bare_dir, extracted.default_branch)
+        maps, blobs, skipped_blob_count = _map_repo_dependencies(bare_dir, extracted.default_branch)
         _compute_insights(db, bare_dir, maps, blobs)
         persist_dependencies_and_fts(db, maps, blobs)
         _finalize_repo_ready(
@@ -832,7 +873,10 @@ class IngestionManager:
             repo_id,
             extracted.default_branch,
             bare_size_bytes,
-            list(extracted.limits_applied),
+            list(extracted.limits_applied) + (
+                [f"{skipped_blob_count} source-tree files exceeded the 250 KB analysis limit."]
+                if skipped_blob_count else []
+            ),
         )
         return repo_id
 

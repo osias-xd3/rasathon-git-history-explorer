@@ -56,10 +56,10 @@ describe("CommitMetroGraph", () => {
       document.querySelectorAll('path[data-parent-edge][data-commit-sha="m111111"]').length,
     ).toBe(2);
 
-    // One-click merged branch explanation button on merge commit
-    const mergeRangeBtn = screen.getByRole("button", { name: /explain merged branch/i });
+    // Compare the merge with its first parent to include the merge result.
+    const mergeRangeBtn = screen.getByRole("button", { name: /explain merge changes/i });
     fireEvent.click(mergeRangeBtn);
-    expect(onSelectRange).toHaveBeenCalledWith("p111111", "p222222");
+    expect(onSelectRange).toHaveBeenCalledWith("p111111", "m111111");
   });
 
   test("supports range selection mode and filter callbacks", () => {

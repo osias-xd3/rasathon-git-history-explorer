@@ -12,6 +12,7 @@ import {
 import type { LLMProvider, LLMSettingsResponse } from "../types/explorer";
 
 interface SettingsPopoverProps {
+  compact?: boolean;
   settings: LLMSettingsResponse | null;
   loading?: boolean;
   onSave: (payload: {
@@ -27,6 +28,7 @@ interface SettingsPopoverProps {
 }
 
 export function SettingsPopover({
+  compact = false,
   settings,
   loading = false,
   onSave,
@@ -69,6 +71,7 @@ export function SettingsPopover({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!settings) return;
     setSaving(true);
     setError(null);
     setSavedNotice(false);
@@ -112,9 +115,9 @@ export function SettingsPopover({
   const discoveredModels = settings?.models ?? [];
 
   return (
-    <div className="relative">
+    <div className="relative gw-settings">
       <div className="flex items-center gap-2">
-        <span
+        {!compact && <span
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
             llmReady
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
@@ -132,12 +135,12 @@ export function SettingsPopover({
             }`}
           />
           {llmReady ? "LLM Ready" : "Offline — deterministic mode active"}
-        </span>
+        </span>}
 
         <button
           type="button"
           onClick={handleToggle}
-          className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800"
+          className={compact ? "gw-floating-action" : "inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800"}
           aria-expanded={open}
           aria-label="Open runtime settings"
         >

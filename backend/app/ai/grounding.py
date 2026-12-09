@@ -11,6 +11,7 @@ import posixpath
 import re
 import subprocess
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -309,7 +310,18 @@ def _cache_identity(llm_client: Any, profile: ProviderProfile) -> tuple[str, str
     settings = getattr(llm_client, "settings", None)
     provider = getattr(settings, "llm_provider", None) or "unknown"
     model = getattr(settings, "llm_model", None) or profile.name
-    return str(provider), str(model)
+    endpoint = (getattr(settings, "llm_base_url", None) if provider == "openai_compatible"
+                else getattr(settings, "ollama_base_url", None)) or ""
+    parsed = urlsplit(endpoint.strip())
+    endpoint_identity = f"{parsed.scheme.lower()}://{(parsed.hostname or '').lower()}"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port:
+        endpoint_identity += f":{port}"
+    endpoint_identity += parsed.path.rstrip("/")
+    return f"{provider}:{endpoint_identity}", str(model)
 
 
 def _file_priority(path: str) -> int:
@@ -937,7 +949,7 @@ async def explain_range(
     cited_files = _filter_cited_files(parsed["cited_files"], verified_citations, allowed_paths)
     cited_commits = [
         cit["ref"] for cit in verified_citations if cit.get("type") == "commit"
-    ] or [c["sha"] for c in range_commits[:10]]
+    ]
 
     result = ExplanationResult(
         mode="llm",
@@ -1385,11 +1397,11 @@ def _try_fast_path(
             ).fetchall()
             mod_paths = [r["path"] for r in file_rows]
             outgoing = conn.execute(
-                "SELECT target_module, weight FROM module_dependencies WHERE source_module = ? AND granularity = ? ORDER BY weight DESC, target_module ASC",
+                "SELECT target_module, weight, evidence_json FROM module_dependencies WHERE source_module = ? AND granularity = ? ORDER BY weight DESC, target_module ASC",
                 (mod_id, granularity),
             ).fetchall()
             incoming = conn.execute(
-                "SELECT source_module, weight FROM module_dependencies WHERE target_module = ? AND granularity = ? ORDER BY weight DESC, source_module ASC",
+                "SELECT source_module, weight, evidence_json FROM module_dependencies WHERE target_module = ? AND granularity = ? ORDER BY weight DESC, source_module ASC",
                 (mod_id, granularity),
             ).fetchall()
             commits: list[dict[str, Any]] = []
@@ -1411,6 +1423,13 @@ def _try_fast_path(
 
         allowed_shas = {c["sha"] for c in commits}
         allowed_paths = set(mod_paths)
+        dependency_paths: list[str] = []
+        for dependency in [*outgoing, *incoming]:
+            for item in json.loads(dependency["evidence_json"] or "[]"):
+                source_path = item.get("source_file")
+                if source_path:
+                    allowed_paths.add(source_path)
+                    dependency_paths.append(source_path)
         evidence = [
             {
                 "commit_sha": c["sha"],
@@ -1437,7 +1456,8 @@ def _try_fast_path(
             if wants_incoming:
                 in_str = ", ".join(f"{r['source_module']} (weight={r['weight']})" for r in incoming)
                 parts.append(f"Modules depending on '{mod_id}': {in_str or 'none'}.")
-            raw_ans = " ".join(parts)
+            refs = dependency_paths[:5] or mod_paths[:1]
+            raw_ans = " ".join(parts) + " " + ", ".join(f"[file:{path}]" for path in refs)
         elif is_which_files:
             items = ", ".join(f"[file:{p}]" for p in mod_paths[:25])
             raw_ans = f"Module '{mod_id}' contains {len(mod_paths)} file(s): {items or 'none'}."

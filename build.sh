@@ -90,7 +90,11 @@ if [[ "$RUN_BACKEND" -eq 1 ]]; then
     if [[ ! -d .venv ]]; then
       python3 -m venv .venv
     fi
-    .venv/bin/pip install -r requirements.txt
+    if [[ "$OFFLINE" -eq 1 ]]; then
+      .venv/bin/pip install --no-index -r requirements.txt
+    else
+      .venv/bin/pip install -r requirements.txt
+    fi
   fi
 
   if [[ "$RUN_TESTS" -eq 1 ]]; then

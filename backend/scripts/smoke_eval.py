@@ -20,6 +20,7 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from app.ai.grounding import (  # noqa: E402
+    REFUSAL_MESSAGE,
     answer_chat,
     explain_commit,
     explain_module,
@@ -291,6 +292,13 @@ async def verify_repository(
     ):
         if not resp.answer.strip():
             raise AssertionError(f"{label} returned empty answer")
+        if resp.answer != REFUSAL_MESSAGE and not resp.citations:
+            raise AssertionError(f"{label} answered without a verified citation")
+    if not any(
+        citation.get("type") == "commit" and citation.get("ref") == head_sha
+        for citation in commit_qa.citations
+    ):
+        raise AssertionError("Scoped commit answer did not cite the selected commit")
 
     return {
         "repo_id": repo_id,
@@ -353,22 +361,23 @@ async def run_smoke_eval(
             )
 
         results: list[dict[str, Any]] = []
-        for target in repos:
-            repo_started = time.monotonic()
-            repo_id = await ingest_target(
-                manager, target, allow_oversized=allow_oversized, quiet=quiet
-            )
-            verified = await verify_repository(manager, repo_id, llm_client, profile)
-            verified["target"] = target
-            verified["elapsed_seconds"] = round(time.monotonic() - repo_started, 2)
-            results.append(verified)
-            if not quiet:
-                print(
-                    f"[ok] {target}: {verified['commit_count']} commits, "
-                    f"{verified['branch_count']} branches, "
-                    f"submodules={verified['dependency_maps']['submodule']['modules']}, "
-                    f"elapsed={verified['elapsed_seconds']}s"
+        async with asyncio.timeout_at(started + budget_seconds):
+            for target in repos:
+                repo_started = time.monotonic()
+                repo_id = await ingest_target(
+                    manager, target, allow_oversized=allow_oversized, quiet=quiet
                 )
+                verified = await verify_repository(manager, repo_id, llm_client, profile)
+                verified["target"] = target
+                verified["elapsed_seconds"] = round(time.monotonic() - repo_started, 2)
+                results.append(verified)
+                if not quiet:
+                    print(
+                        f"[ok] {target}: {verified['commit_count']} commits, "
+                        f"{verified['branch_count']} branches, "
+                        f"submodules={verified['dependency_maps']['submodule']['modules']}, "
+                        f"elapsed={verified['elapsed_seconds']}s"
+                    )
 
         total_elapsed = round(time.monotonic() - started, 2)
         within_budget = total_elapsed <= budget_seconds

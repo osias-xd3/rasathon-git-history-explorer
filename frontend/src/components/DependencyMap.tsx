@@ -119,11 +119,7 @@ const NODE_TYPES = {
   moduleNode: ModuleNode,
 };
 
-function computeLayout(
-  graph: DependencyGraphResponse,
-  selectedModuleId: string | null,
-  selectedEdgeId: string | null,
-): { nodes: ModuleFlowNode[]; edges: Edge[] } {
+function computeLayout(graph: DependencyGraphResponse): { nodes: ModuleFlowNode[]; edges: Edge[] } {
   const dagreGraph = new dagre.graphlib.Graph();
   dagreGraph.setDefaultEdgeLabel(() => ({}));
   dagreGraph.setGraph({
@@ -160,7 +156,7 @@ function computeLayout(
       },
       data: {
         module: mod,
-        selected: selectedModuleId === mod.id,
+        selected: false,
       },
     };
   });
@@ -172,29 +168,28 @@ function computeLayout(
     )
     .map((dep) => {
       const id = `${dep.source_module}-->${dep.target_module}`;
-      const isSelected = selectedEdgeId === id;
       return {
         id,
         source: dep.source_module,
         target: dep.target_module,
         label: `${dep.weight} ${dep.weight === 1 ? "import" : "imports"}`,
         type: "smoothstep",
-        animated: isSelected,
+        animated: false,
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: isSelected ? "#38bdf8" : "#64748b",
+          color: "#45A29E",
         },
         style: {
-          stroke: isSelected ? "#38bdf8" : "#475569",
-          strokeWidth: isSelected ? 2.5 : Math.min(3, 1 + dep.weight * 0.25),
+          stroke: "#45A29E",
+          strokeWidth: Math.min(3, 1 + dep.weight * 0.25),
         },
         labelStyle: {
-          fill: isSelected ? "#e0f2fe" : "#94a3b8",
+          fill: "#C5C6C7",
           fontSize: 10,
           fontFamily: "JetBrains Mono, monospace",
         },
         labelBgStyle: {
-          fill: "#0f172a",
+          fill: "#1F2833",
           fillOpacity: 0.9,
         },
         data: { dependency: dep },
@@ -230,12 +225,17 @@ export function DependencyMap({
     );
   }, [graph, selectedEdgeKey]);
 
-  const { nodes, edges } = useMemo(() => {
-    if (!graph || graph.modules.length === 0) {
-      return { nodes: [], edges: [] };
-    }
-    return computeLayout(graph, selectedModuleId, selectedEdgeKey);
-  }, [graph, selectedModuleId, selectedEdgeKey]);
+  // Dagre runs only when the graph data changes. Selection updates styling in place.
+  const layout = useMemo(() => graph?.modules.length ? computeLayout(graph) : { nodes: [], edges: [] }, [graph]);
+  const nodes = useMemo(() => layout.nodes.map(node => ({
+    ...node, data: { ...node.data, selected: node.id === selectedModuleId },
+  })), [layout.nodes, selectedModuleId]);
+  const edges = useMemo(() => layout.edges.map(edge => {
+    const selected = edge.id === selectedEdgeKey;
+    return { ...edge, animated: false, markerEnd: { type: MarkerType.ArrowClosed, color: selected ? "#66FCF1" : "#45A29E" },
+      style: { ...edge.style, stroke: selected ? "#66FCF1" : "#45A29E", strokeWidth: selected ? 2.5 : edge.style?.strokeWidth },
+      labelStyle: { ...edge.labelStyle, fill: selected ? "#66FCF1" : "#C5C6C7" } };
+  }), [layout.edges, selectedEdgeKey]);
 
   const fallbackCount = useMemo(
     () =>
@@ -308,8 +308,8 @@ export function DependencyMap({
         </div>
       </div>
 
-      {/* Graph Canvas Container with explicit height */}
-      <div className="relative h-[560px] min-h-[480px] flex-1 w-full overflow-hidden">
+      {/* Let the canvas fill the available panel height at every breakpoint. */}
+      <div className="relative min-h-0 flex-1 w-full overflow-hidden">
         {loading ? (
           <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-400">
             <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
@@ -364,16 +364,16 @@ export function DependencyMap({
               setSelectedEdgeKey(null);
             }}
           >
-            <Background color="#1e293b" gap={20} size={1} />
+            <Background color="#45A29E" gap={20} size={1} />
             <Controls className="!border-slate-700 !bg-slate-900 !text-slate-200" />
             <MiniMap
               nodeColor={(node) => {
                 const mod = (node.data as ModuleNodeData | undefined)?.module;
                 return mod && isFallbackMode(mod.parsing_mode)
-                  ? "#d97706"
-                  : "#0284c7";
+                  ? "#45A29E"
+                  : "#66FCF1";
               }}
-              maskColor="rgba(2, 6, 23, 0.75)"
+              maskColor="rgba(11, 12, 16, 0.75)"
               className="!border !border-slate-800 !bg-slate-900"
             />
           </ReactFlow>

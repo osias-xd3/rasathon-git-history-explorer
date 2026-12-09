@@ -16,16 +16,7 @@ import type {
   CommitSummary,
 } from "../types/explorer";
 
-const LANE_COLORS = [
-  "#38bdf8", // sky
-  "#a78bfa", // violet
-  "#34d399", // emerald
-  "#fbbf24", // amber
-  "#f472b6", // pink
-  "#fb7185", // rose
-  "#22d3ee", // cyan
-  "#a3e635", // lime
-];
+const LANE_COLORS = ["#66FCF1", "#45A29E", "#C5C6C7", "#66FCF1", "#45A29E"];
 
 const ROW_HEIGHT = 52;
 const LANE_WIDTH = 20;
@@ -445,7 +436,7 @@ export function CommitMetroGraph({
                         cy={cy}
                         r={isMerge ? 10 : 9}
                         fill="none"
-                        stroke={isRangePin ? "#c4b5fd" : "#f8fafc"}
+                        stroke={isRangePin ? "#66FCF1" : "#C5C6C7"}
                         strokeWidth={2}
                       />
                     )}
@@ -453,7 +444,7 @@ export function CommitMetroGraph({
                       cx={cx}
                       cy={cy}
                       r={isMerge ? 6.5 : 5}
-                      fill={isMerge ? "#090d16" : color}
+                      fill={isMerge ? "#0B0C10" : color}
                       stroke={color}
                       strokeWidth={isMerge ? 2.5 : 1.5}
                     />
@@ -541,11 +532,11 @@ export function CommitMetroGraph({
                     {isMerge && onSelectRange && (
                       <button
                         type="button"
-                        onClick={() => onSelectRange(commit.parents[0], commit.parents[1])}
+                        onClick={() => onSelectRange(commit.parents[0], commit.sha)}
                         className="inline-flex shrink-0 items-center gap-1 rounded border border-violet-500/40 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-200 transition hover:bg-violet-500/20"
                       >
                         <GitMerge className="h-2.5 w-2.5" />
-                        <span>Explain Merged Branch</span>
+                        <span>Explain Merge Changes</span>
                       </button>
                     )}
                   </div>

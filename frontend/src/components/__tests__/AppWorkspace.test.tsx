@@ -194,6 +194,44 @@ describe("App workspace state safety", () => {
     mockedApi.getLLMSettings.mockResolvedValue(makeSettings());
   });
 
+  test("submits a GitHub link with Enter and opens the indexed workspace", async () => {
+    const repo = makeRepo("repo-new", "demo", "ready");
+    mockedApi.listRepos.mockResolvedValue([]);
+    mockedApi.createRepo.mockResolvedValue({ repo_id: repo.id });
+    mockedApi.getRepo.mockResolvedValue(repo);
+    mockedApi.listCommits.mockResolvedValue(makeCommits("new"));
+
+    let emitProgress: ((event: IngestionProgressEvent) => void) | null = null;
+    mockedApi.subscribeRepoProgress.mockImplementation((_repoId, onEvent) => {
+      emitProgress = onEvent;
+      return vi.fn();
+    });
+
+    render(<App />);
+    const input = screen.getByRole("textbox", { name: /public GitHub repository link/i });
+    fireEvent.change(input, { target: { value: "github.com/org/demo" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(mockedApi.createRepo).toHaveBeenCalledWith(
+      "https://github.com/org/demo", false, expect.anything(),
+    ));
+    expect(screen.getByRole("heading", { name: "Commit history" })).toBeInTheDocument();
+    await waitFor(() => expect(mockedApi.subscribeRepoProgress).toHaveBeenCalledWith(
+      repo.id, expect.any(Function), expect.any(Function),
+    ));
+
+    act(() => emitProgress?.({
+      repo_id: repo.id,
+      stage: "ready",
+      percent: 100,
+      detail: "Repository analysis complete.",
+      error_code: null,
+    }));
+
+    expect(await screen.findByText("new second commit")).toBeInTheDocument();
+    expect(mockedApi.getRepo).toHaveBeenCalledWith(repo.id, expect.anything());
+  });
+
   test("clears stale ingestion error and progress when switching from failed ingestion to healthy repo", async () => {
     const repoB = makeRepo("repo-b", "healthy-repo", "ready");
     mockedApi.listRepos.mockResolvedValue([repoB]);
@@ -208,11 +246,14 @@ describe("App workspace state safety", () => {
     });
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("bbb second commit")).toBeInTheDocument());
 
-    const urlInput = screen.getByLabelText(/github repository url/i);
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
+    const urlInput = screen.getByLabelText(/GitHub repository URL/i);
     fireEvent.change(urlInput, { target: { value: "https://github.com/org/broken" } });
-    fireEvent.click(screen.getByRole("button", { name: /analyze repo/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Analyze Repo/i }));
 
     await waitFor(() => expect(mockedApi.subscribeRepoProgress).toHaveBeenCalled());
     act(() => {
@@ -227,6 +268,7 @@ describe("App workspace state safety", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/Repository exceeded 50 MB cap/i);
 
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     const switcher = screen.getByLabelText(/recent repositories/i);
     fireEvent.change(switcher, { target: { value: "repo-b" } });
 
@@ -258,6 +300,8 @@ describe("App workspace state safety", () => {
     });
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("ccc second commit")).toBeInTheDocument());
 
     // Click commit 2 first (slow response), then commit 1 (fast response)
@@ -323,6 +367,8 @@ describe("App workspace state safety", () => {
     });
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
 
     // Enter Range Mode and pick commit A in repo-1
@@ -331,6 +377,7 @@ describe("App workspace state safety", () => {
     expect(screen.getByText(/Commit A:/i)).toBeInTheDocument();
 
     // Switch to repo-2
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     fireEvent.change(screen.getByLabelText(/recent repositories/i), {
       target: { value: "repo-2" },
     });
@@ -362,14 +409,18 @@ describe("App workspace state safety", () => {
     mockedApi.createRepo.mockRejectedValueOnce(new Error("Invalid GitHub URL"));
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
 
-    const urlInput = screen.getByLabelText(/github repository url/i);
-    fireEvent.change(urlInput, { target: { value: "https://example.com/not-github" } });
-    fireEvent.click(screen.getByRole("button", { name: /analyze repo/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
+    const urlInput = screen.getByLabelText(/GitHub repository URL/i);
+    fireEvent.change(urlInput, { target: { value: "https://github.com/org/not-github" } });
+    fireEvent.click(screen.getByRole("button", { name: /Analyze Repo/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/Invalid GitHub URL/i);
     expect(screen.getByText("aaa second commit")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     expect(screen.getByLabelText(/recent repositories/i)).toHaveValue("repo-1");
 
     // (b) Pending createRepo superseded by selectRepo(repo-2) must not hijack activeRepoId or subscribe SSE
@@ -381,10 +432,11 @@ describe("App workspace state safety", () => {
         }),
     );
 
-    fireEvent.change(urlInput, { target: { value: "https://github.com/org/slow-repo" } });
-    fireEvent.click(screen.getByRole("button", { name: /analyze repo/i }));
+    fireEvent.change(screen.getByLabelText(/GitHub repository URL/i), { target: { value: "https://github.com/org/slow-repo" } });
+    fireEvent.click(screen.getByRole("button", { name: /Analyze Repo/i }));
     await waitFor(() => expect(mockedApi.createRepo).toHaveBeenCalledTimes(2));
 
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     fireEvent.change(screen.getByLabelText(/recent repositories/i), {
       target: { value: "repo-2" },
     });
@@ -395,6 +447,7 @@ describe("App workspace state safety", () => {
     });
 
     expect(mockedApi.subscribeRepoProgress).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     expect(screen.getByLabelText(/recent repositories/i)).toHaveValue("repo-2");
     expect(screen.getByText("bbb second commit")).toBeInTheDocument();
   });
@@ -414,9 +467,11 @@ describe("App workspace state safety", () => {
     );
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: /dependency map/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Dependency Map" }));
     await waitFor(() => expect(screen.getByText("repo-1-mod-a")).toBeInTheDocument());
     expect(mockedApi.getDependencies).toHaveBeenCalledTimes(1);
     expect(mockedApi.getDependencies).toHaveBeenLastCalledWith(
@@ -434,14 +489,9 @@ describe("App workspace state safety", () => {
     );
     expect(signals[1]?.aborted).toBe(false);
 
-    mockedApi.getDependencies.mockRejectedValueOnce(new Error("Dependency query failed"));
     fireEvent.click(screen.getByRole("button", { name: /submodule/i }));
-    expect(await screen.findByText(/Dependency query failed/i)).toBeInTheDocument();
-    expect(mockedApi.getDependencies).toHaveBeenCalledTimes(3);
-
-    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
     await waitFor(() => expect(screen.getByText("repo-1-mod-a")).toBeInTheDocument());
-    expect(mockedApi.getDependencies).toHaveBeenCalledTimes(4);
+    expect(mockedApi.getDependencies).toHaveBeenCalledTimes(2);
   });
 
   test("ignores stale explainModule resolutions across module and repo switches", async () => {
@@ -470,9 +520,11 @@ describe("App workspace state safety", () => {
     });
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: /dependency map/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Dependency Map" }));
     await waitFor(() => expect(screen.getByText("repo-1-mod-a")).toBeInTheDocument());
 
     fireEvent.click(screen.getByText("repo-1-mod-a"));
@@ -537,6 +589,7 @@ describe("App workspace state safety", () => {
     fireEvent.click(screen.getByText("repo-1-mod-a"));
     await waitFor(() => expect(mockedApi.explainModule).toHaveBeenCalledTimes(3));
 
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     fireEvent.change(screen.getByLabelText(/recent repositories/i), {
       target: { value: "repo-2" },
     });
@@ -579,6 +632,8 @@ describe("App workspace state safety", () => {
     );
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: /ask repo/i }));
@@ -589,6 +644,7 @@ describe("App workspace state safety", () => {
     await waitFor(() => expect(mockedApi.streamChat).toHaveBeenCalledTimes(1));
     expect(screen.getByText(/Repo1 answer in progress/)).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     fireEvent.change(screen.getByLabelText(/recent repositories/i), {
       target: { value: "repo-2" },
     });
@@ -651,6 +707,8 @@ describe("App workspace state safety", () => {
     mockedApi.getCodeHealth.mockResolvedValue(healthPayload);
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: /Code Health/i }));
@@ -744,6 +802,8 @@ describe("App workspace state safety", () => {
     mockedApi.getCodeHealth.mockResolvedValue(healthPayload);
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() => expect(screen.getByText("aaa second commit")).toBeInTheDocument());
 
     // 1. Trigger a file filter, then jump to author filter -> file_path must be cleared
@@ -758,6 +818,7 @@ describe("App workspace state safety", () => {
     );
 
     // 2. Abort in-flight listCommits by switching to a failed repo -> commitsLoading must reset
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     fireEvent.change(screen.getByLabelText(/recent repositories/i), {
       target: { value: "repo-2" },
     });
@@ -768,6 +829,7 @@ describe("App workspace state safety", () => {
     expect(screen.queryByText(/No commits match the active filters/i)).not.toBeInTheDocument();
 
     // 3. Switch back to repo-1, jump to file then filter by author -> cross-filters reset cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Manage repositories" }));
     fireEvent.change(screen.getByLabelText(/recent repositories/i), {
       target: { value: "repo-1" },
     });

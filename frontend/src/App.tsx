@@ -1,18 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   Activity,
+  ArrowLeft,
+  FolderGit2,
+  PanelRight,
+  X,
+  Loader2,
   BookOpen,
   GitBranch,
   History,
   MessageSquare,
   Network,
 } from "lucide-react";
+import { LandingPage } from "./components/LandingPage";
+import { Modal } from "./components/Modal";
+import { useMediaQuery } from "./hooks/useMediaQuery";
 import * as api from "./api/client";
 import { ChatbotDrawer } from "./components/ChatbotDrawer";
 import { CodeHealthPanel } from "./components/CodeHealthPanel";
 import { CommitInspector } from "./components/CommitInspector";
 import { CommitMetroGraph } from "./components/CommitMetroGraph";
-import { DependencyMap } from "./components/DependencyMap";
 import {
   EvolutionStudioPanel,
   type EvolutionSubView,
@@ -39,6 +47,8 @@ import type {
   ResolvedCommitRange,
   WorkspaceTab,
 } from "./types/explorer";
+
+const DependencyMap = lazy(() => import("./components/DependencyMap").then(module => ({ default: module.DependencyMap })));
 
 const TABS: Array<{ id: WorkspaceTab; label: string; icon: typeof GitBranch }> = [
   { id: "graph", label: "Graph", icon: GitBranch },
@@ -71,6 +81,28 @@ function formatScopeLabel(scope: ExplorerScope): string {
 }
 
 export function App() {
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [repositoryManagerOpen, setRepositoryManagerOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [visitedTabs, setVisitedTabs] = useState<Set<WorkspaceTab>>(() => new Set(["graph"]));
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [commitsError, setCommitsError] = useState<string | null>(null);
+  const [submittedUrl, setSubmittedUrl] = useState("");
+  const compact = useMediaQuery("(max-width: 1100px)");
+  const filterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ingestPendingRef = useRef(false);
+  const dependencyCache = useRef(new Map<string, DependencyGraphResponse>());
+  const pageHeadingRef = useRef<HTMLHeadingElement>(null);
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const switchView = (update: () => void) => {
+    const transitionDocument = document as Document & { startViewTransition?: (callback: () => void) => { finished: Promise<void> } };
+    if (!reducedMotion && transitionDocument.startViewTransition) {
+      void transitionDocument.startViewTransition(() => flushSync(update)).finished.catch(() => {});
+    } else update();
+  };
+  const openWorkspace = () => switchView(() => setWorkspaceOpen(true));
+  const closeWorkspace = () => switchView(() => setWorkspaceOpen(false));
+
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [activeRepoId, setActiveRepoId] = useState<string | null>(null);
   const [activeRepo, setActiveRepo] = useState<RepoSummary | null>(null);
@@ -80,6 +112,7 @@ export function App() {
 
   const [llmSettings, setLlmSettings] = useState<LLMSettingsResponse | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const [ingesting, setIngesting] = useState(false);
   const [ingestionError, setIngestionError] = useState<string | null>(null);
@@ -148,6 +181,7 @@ export function App() {
   const lastHealthRequestRepoRef = useRef<string | null>(null);
 
   const abortInFlightRepoWork = useCallback(() => {
+    if (filterTimerRef.current) clearTimeout(filterTimerRef.current);
     repoSwitchSeqRef.current += 1;
     repoSwitchAbortRef.current?.abort();
     repoSwitchAbortRef.current = null;
@@ -183,17 +217,24 @@ export function App() {
     try {
       const data = await api.getLLMSettings();
       setLlmSettings(data);
+      setSettingsError(null);
     } catch {
-      // Backend might be restarting; keep existing settings state
+      setSettingsError("Could not load settings. Retry before saving changes.");
     } finally {
       setSettingsLoading(false);
     }
   }, []);
 
   const refreshRepos = useCallback(async (): Promise<RepoSummary[]> => {
-    const items = await api.listRepos();
-    setRepos(items);
-    return items;
+    try {
+      const items = await api.listRepos();
+      setRepos(items);
+      setConnectionError(null);
+      return items;
+    } catch (error) {
+      setConnectionError("GitWorld could not reach the backend. Start the backend and try again.");
+      throw error;
+    }
   }, []);
 
   const loadCommits = useCallback(
@@ -205,6 +246,7 @@ export function App() {
       commitsAbortRef.current = controller;
 
       setCommitsLoading(true);
+      setCommitsError(null);
       try {
         const res = await api.listCommits(repoId, nextFilters, controller.signal);
         if (commitsSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
@@ -219,8 +261,7 @@ export function App() {
         if (commitsSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) {
           return;
         }
-        setCommits([]);
-        setTotalCommits(0);
+        setCommitsError(err instanceof Error ? err.message : "Unable to load commit history.");
       } finally {
         if (commitsSeqRef.current === reqId) {
           setCommitsLoading(false);
@@ -242,6 +283,8 @@ export function App() {
       activeRepoIdRef.current = repoId;
       setActiveRepoId(repoId);
       setActiveRepo(null);
+      setCommitsError(null);
+      dependencyCache.current.clear();
       setIngesting(false);
       setProgress(null);
       setActiveScope({ type: "repo" });
@@ -280,9 +323,31 @@ export function App() {
         }
         setActiveRepo(summary);
         if (summary.status === "ready") {
-          const initialFilters: CommitListFilters = { limit: 100, offset: 0 };
+          const initialFilters: CommitListFilters = { limit: 100, offset: 0, ...(summary.requested_branch ? { branch: summary.requested_branch } : {}) };
           setFilters(initialFilters);
           await loadCommits(repoId, initialFilters);
+        } else if (summary.status === "error") {
+          setIngestionError(summary.detail || "Repository analysis failed.");
+        } else {
+          setIngesting(true);
+          sseCleanupRef.current = api.subscribeRepoProgress(repoId, event => {
+            if (repoSwitchSeqRef.current !== reqId || activeRepoIdRef.current !== repoId) return;
+            setProgress(event);
+            if (event.stage === "ready") {
+              setIngesting(false);
+              void refreshRepos().catch(() => {});
+              void selectRepo(repoId);
+            } else if (event.stage === "error") {
+              setIngesting(false);
+              setIngestionError(event.detail);
+              void refreshRepos().catch(() => {});
+            }
+          }, error => {
+            if (activeRepoIdRef.current === repoId && repoSwitchSeqRef.current === reqId) {
+              setIngesting(false);
+              setIngestionError(error.message);
+            }
+          });
         }
       } catch (err) {
         if (isAbortError(err)) return;
@@ -292,7 +357,7 @@ export function App() {
         setIngestionError(err instanceof Error ? err.message : "Failed to load repository.");
       }
     },
-    [abortInFlightRepoWork, loadCommits],
+    [abortInFlightRepoWork, loadCommits, refreshRepos],
   );
 
   useEffect(() => {
@@ -301,7 +366,7 @@ export function App() {
       try {
         const items = await refreshRepos();
         const readyRepo = items.find((r) => r.status === "ready") ?? items[0];
-        if (readyRepo && activeRepoIdRef.current === null) {
+        if (readyRepo && activeRepoIdRef.current === null && !ingestPendingRef.current) {
           await selectRepo(readyRepo.id);
         }
       } catch {
@@ -316,6 +381,13 @@ export function App() {
   }, [abortInFlightRepoWork, refreshRepos, refreshSettings, selectRepo]);
 
   const handleIngest = async (url: string, allowOversized: boolean) => {
+    if (ingestPendingRef.current) return;
+    ingestPendingRef.current = true;
+    setSubmittedUrl(url);
+    openWorkspace();
+    setRepositoryManagerOpen(false);
+    setActiveTab("graph");
+    if (filterTimerRef.current) clearTimeout(filterTimerRef.current);
     repoSwitchSeqRef.current += 1;
     const reqId = repoSwitchSeqRef.current;
     repoSwitchAbortRef.current?.abort();
@@ -364,6 +436,8 @@ export function App() {
       codeHealthAbortRef.current = null;
 
       activeRepoIdRef.current = repoId;
+      dependencyCache.current.clear();
+      setCommitsError(null);
       setActiveRepoId(repoId);
       setActiveRepo(null);
       setProgress(null);
@@ -405,7 +479,7 @@ export function App() {
           if (event.stage === "ready") {
             setIngesting(false);
             void (async () => {
-              await refreshRepos();
+              await refreshRepos().catch(() => {});
               if (activeRepoIdRef.current === repoId) {
                 await selectRepo(repoId);
               }
@@ -413,7 +487,7 @@ export function App() {
           } else if (event.stage === "error") {
             setIngesting(false);
             setIngestionError(event.detail);
-            void refreshRepos();
+            void refreshRepos().catch(() => {});
           }
         },
         (err) => {
@@ -430,6 +504,8 @@ export function App() {
       }
       setIngesting(false);
       setIngestionError(err instanceof Error ? err.message : "Failed to start ingestion.");
+    } finally {
+      ingestPendingRef.current = false;
     }
   };
 
@@ -488,6 +564,14 @@ export function App() {
       const controller = new AbortController();
       dependenciesAbortRef.current = controller;
 
+      const cacheKey = `${repoId}:${granularity}`;
+      const cached = dependencyCache.current.get(cacheKey);
+      if (cached) {
+        setDependencyGraph(cached);
+        setDependencyLoading(false);
+        setDependencyError(null);
+        return;
+      }
       setDependencyLoading(true);
       setDependencyError(null);
       try {
@@ -498,6 +582,7 @@ export function App() {
         ) {
           return;
         }
+        dependencyCache.current.set(cacheKey, res);
         setDependencyGraph(res);
       } catch (err) {
         if (isAbortError(err)) return;
@@ -582,6 +667,7 @@ export function App() {
       setModuleExplanationError(null);
 
       setSelectedModuleId(moduleId);
+      setInspectorOpen(true);
       setActiveScope({
         type: "module",
         moduleId,
@@ -784,6 +870,7 @@ export function App() {
       setExplanationLoading(false);
 
       setActiveTab("graph");
+      setInspectorOpen(true);
       setSelectedRange(null);
       setRangeLoading(false);
       setExplanation(null);
@@ -833,6 +920,7 @@ export function App() {
       setExplanationLoading(false);
 
       setActiveTab("graph");
+      setInspectorOpen(true);
       setSelectedCommit(null);
       setCommitLoading(false);
       setExplanation(null);
@@ -873,6 +961,7 @@ export function App() {
 
   const jumpToFile = useCallback(
     (path: string) => {
+      if (filterTimerRef.current) clearTimeout(filterTimerRef.current);
       setActiveTab("graph");
       setActiveScope({ type: "file", path, label: path });
       if (activeRepoId) {
@@ -921,6 +1010,7 @@ export function App() {
 
   const handleFilterByAuthor = useCallback(
     (authorEmail: string) => {
+      if (filterTimerRef.current) clearTimeout(filterTimerRef.current);
       setActiveTab("graph");
       if (activeRepoId) {
         const nextFilters: CommitListFilters = {
@@ -966,13 +1056,21 @@ export function App() {
   );
 
   const handleFilterChange = (nextFilters: CommitListFilters) => {
+    if (filterTimerRef.current) clearTimeout(filterTimerRef.current);
+    const typed = nextFilters.q !== filters.q || nextFilters.file_path !== filters.file_path;
     setFilters(nextFilters);
-    if (activeRepoId) {
-      void loadCommits(activeRepoId, nextFilters);
-    }
+    if (!activeRepoId) return;
+    if (typed) {
+      // Invalidate an old response immediately; only defer the new request.
+      commitsSeqRef.current += 1;
+      commitsAbortRef.current?.abort();
+      setCommitsLoading(true);
+      filterTimerRef.current = setTimeout(() => void loadCommits(activeRepoId, nextFilters), 220);
+    } else void loadCommits(activeRepoId, nextFilters);
   };
 
   const handlePageChange = (nextOffset: number) => {
+    if (filterTimerRef.current) clearTimeout(filterTimerRef.current);
     const nextFilters = { ...filters, offset: nextOffset };
     setFilters(nextFilters);
     if (activeRepoId) {
@@ -985,262 +1083,144 @@ export function App() {
     setChatOpen(true);
   };
 
+  useEffect(() => {
+    setVisitedTabs(previous => previous.has(activeTab) ? previous : new Set([...previous, activeTab]));
+    document.title = workspaceOpen ? `${TABS.find(tab => tab.id === activeTab)?.label} · GitWorld` : "GitWorld";
+  }, [activeTab, workspaceOpen]);
+
+  useEffect(() => {
+    setVisitedTabs(new Set(["graph"]));
+    setInspectorOpen(false);
+  }, [activeRepoId]);
+
+  const descriptions: Record<WorkspaceTab, string> = {
+    graph: "Follow the commits and branches that shaped this repository.",
+    dependencies: "See how modules connect, then explore the evidence behind each import.",
+    health: "Find change hotspots, shared ownership, and patterns worth exploring.",
+    evolution: "Compare branches and follow the journey of a module or file.",
+    learning: "Find your starting point and build a clear understanding of the codebase.",
+  };
+  const showInspector = inspectorOpen && (activeTab === "graph" || activeTab === "dependencies");
+  const repoReady = activeRepo?.status === "ready";
+  const stage = progress?.stage ?? activeRepo?.stage;
+  const analysisPercent = Math.max(0, Math.min(100, progress?.percent ?? activeRepo?.percent ?? 0));
+  const inspector = activeTab === "dependencies" ? (
+    <ModuleInspector key={activeRepoId ?? "none"} module={selectedModule} granularity={dependencyGranularity}
+      files={selectedModuleFiles} outgoing={selectedModuleOutgoing} incoming={selectedModuleIncoming}
+      explanation={moduleExplanation} explanationLoading={moduleExplanationLoading} explanationError={moduleExplanationError}
+      loading={dependencyLoading && (!dependencyGraph || dependencyGraph.granularity !== dependencyGranularity)}
+      onSelectModule={moduleId => handleSelectModule(moduleId)}
+      onExplainModule={(moduleId, gran, force) => void handleExplainModule(moduleId, gran, force)}
+      onSelectFile={jumpToFile} onOpenFileTimeline={jumpToFileTimeline}
+      onSelectCommit={sha => void jumpToCommit(sha)} onAskChatbot={handleAskChatbot} />
+  ) : (
+    <CommitInspector key={activeRepoId ?? "none"} commit={selectedCommit} commitLoading={commitLoading}
+      range={selectedRange} rangeLoading={rangeLoading} explanation={explanation} explanationLoading={explanationLoading}
+      explanationError={explanationError} onSelectCommit={sha => void jumpToCommit(sha)}
+      onSelectRange={(start, end) => void handleSelectRange(start, end)}
+      onExplainCommit={(sha, force) => void handleExplainCommit(sha, force)}
+      onExplainRange={(start, end, force) => void handleExplainRange(start, end, force)}
+      onSelectFile={jumpToFile} onOpenFileTimeline={jumpToFileTimeline} onAskChatbot={handleAskChatbot} />
+  );
+
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
-      {/* Top Workbench Header */}
-      <header className="flex items-center justify-between border-b border-slate-800 bg-slate-950 px-4 py-2.5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 ring-1 ring-sky-500/40">
-            <GitBranch className="h-4 w-4 text-sky-400" />
+    <>
+      <a className="gw-skip" href={workspaceOpen ? "#workspace-heading" : "#landing-repo"}>Skip to main content</a>
+      <LandingPage visible={!workspaceOpen} busy={ingesting} repos={repos} error={connectionError}
+        onSubmit={url => void handleIngest(url, Boolean(llmSettings?.allow_oversized_repos))}
+        onResume={id => { openWorkspace(); if (activeRepoId !== id || !activeRepo) void selectRepo(id); }}
+        onRetry={() => { void refreshRepos().catch(() => {}); void refreshSettings(); }} />
+      <div className="gw-workspace" hidden={!workspaceOpen}>
+        <header className="gw-floating-top">
+          <button type="button" className="gw-floating-action gw-home" onClick={() => { closeWorkspace(); setChatOpen(false); }} aria-label="GitWorld — new repository"><ArrowLeft size={16} /><GitBranch size={19} /><span>GitWorld</span></button>
+          <div className="gw-top-actions">
+            <button type="button" className="gw-floating-action" onClick={() => setRepositoryManagerOpen(true)} aria-label="Manage repositories"><FolderGit2 size={17} /><span>Repositories</span></button>
+            {settingsError && <button type="button" role="alert" onClick={() => void refreshSettings()}>{settingsError}</button>}
+            <SettingsPopover compact settings={llmSettings} loading={settingsLoading}
+              onSave={async payload => { const updated = await api.updateLLMSettings(payload); setLlmSettings(updated); }} onRefresh={refreshSettings} />
           </div>
-          <div>
-            <h1 className="text-sm font-bold tracking-tight text-slate-100">
-              Git History Explorer
-            </h1>
-            <p className="text-[11px] text-slate-400">
-              Commit DAG · Dependency Map · Grounded Codebase Intelligence
-            </p>
-          </div>
-        </div>
+        </header>
 
-        <div className="flex items-center gap-2">
-          <SettingsPopover
-            settings={llmSettings}
-            loading={settingsLoading}
-            onSave={async (payload) => {
-              const updated = await api.updateLLMSettings(payload);
-              setLlmSettings(updated);
-            }}
-            onRefresh={refreshSettings}
-          />
+        <main className="gw-workspace-main">
+          <header className="gw-page-heading">
+            <div className="gw-repo-context"><FolderGit2 size={14} /><span>{activeRepo ? `${activeRepo.owner} / ${activeRepo.name}` : submittedUrl ? submittedUrl.replace("https://github.com/", "") : "Your workspace"}</span>{activeRepo?.default_branch && <span className="gw-branch-badge"><GitBranch size={11} />{activeRepo.requested_branch || activeRepo.default_branch}</span>}</div>
+            <h1 id="workspace-heading" ref={pageHeadingRef} tabIndex={-1}>{TABS.find(tab => tab.id === activeTab)?.label === "Graph" ? "Commit history" : TABS.find(tab => tab.id === activeTab)?.label}</h1>
+            <p>{descriptions[activeTab]}</p>
+            {repoReady && <div className="gw-repo-facts"><span>{activeRepo.commit_count.toLocaleString()} commits</span><span>{activeRepo.branch_count} branches</span><span>{(activeRepo.bare_size_bytes / 1024 / 1024).toFixed(1)} MB indexed</span></div>}
+          </header>
 
-          <button
-            type="button"
-            onClick={() => setChatOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${
-              chatOpen
-                ? "border-sky-500 bg-sky-500/20 text-sky-200"
-                : "border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500"
-            }`}
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>Ask Repo</span>
-          </button>
-        </div>
-      </header>
+          {connectionError && <div className="gw-notice" role="status">{connectionError}<button type="button" onClick={() => void refreshRepos().catch(() => {})}>Retry</button></div>}
+          {ingestionError && <div className="gw-notice" role="alert"><span>{ingestionError}</span><button type="button" onClick={() => activeRepoId && !repoReady ? void selectRepo(activeRepoId) : setRepositoryManagerOpen(true)}>Try again</button></div>}
+          {ingesting && <section className="gw-ingestion" aria-label="Repository analysis progress" aria-live="polite"><div><Loader2 size={18} className="animate-spin" /><strong>{progress?.detail ?? activeRepo?.detail ?? "Starting repository analysis…"}</strong><span>{Math.round(analysisPercent)}%</span></div><progress value={analysisPercent} max={100} aria-label="Analysis progress" /><p>{stage ? stage.replaceAll("_", " ") : "Validating your repository link"} · This reflects actual backend progress.</p></section>}
+          {activeRepo?.limits_applied?.length ? <details className="gw-limits"><summary>Analysis limits applied ({activeRepo.limits_applied.length})</summary><ul>{activeRepo.limits_applied.map(limit => <li key={limit}>{limit}</li>)}</ul></details> : null}
 
-      {/* Ingestion & Repository Bar */}
-      <RepoIngestionBar
-        repos={repos}
-        activeRepo={activeRepo}
-        activeRepoId={activeRepoId}
-        progress={progress}
-        llmSettings={llmSettings}
-        submitting={ingesting}
-        error={ingestionError}
-        onIngest={handleIngest}
-        onSelectRepo={(id) => void selectRepo(id)}
-        onDeleteRepo={handleDeleteRepo}
-      />
-
-      {/* Primary Tab Navigation */}
-      <nav
-        aria-label="Workspace views"
-        className="flex items-center justify-between border-b border-slate-800 bg-slate-900/40 px-4"
-      >
-        <div className="flex items-center gap-1">
-          {TABS.map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
-                  isActive
-                    ? "border-sky-400 text-sky-300"
-                    : "border-transparent text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="hidden items-center gap-2 text-[11px] text-slate-400 md:flex">
-          <span>Active Scope:</span>
-          <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-slate-200 ring-1 ring-slate-800">
-            {formatScopeLabel(activeScope)}
-          </span>
-        </div>
-      </nav>
-
-      {/* Main Split-Pane Workspace */}
-      <main className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="min-w-0 flex-1 overflow-hidden">
-          {!activeRepoId ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-              <GitBranch className="h-10 w-10 text-slate-700" />
-              <h2 className="text-base font-semibold text-slate-200">
-                Analyze a public GitHub repository to begin
-              </h2>
-              <p className="max-w-md text-xs leading-relaxed text-slate-400">
-                Paste a public GitHub repository URL above or click one of the sample chips to
-                extract its multi-branch commit DAG, module dependencies, and grounded AI
-                explanations.
-              </p>
+          {!activeRepoId && !ingesting ? <div className="gw-empty"><GitBranch size={34} /><h2>Start with a repository.</h2><p>Use the floating repository button to analyze a public GitHub project.</p></div> : (
+            <div className={`gw-workarea ${showInspector && !compact ? "with-inspector" : ""}`}>
+              <div className="gw-pages">
+                <section className="gw-view" hidden={activeTab !== "graph"} aria-label="Commit history view">
+                  {commitsError && <div className="gw-notice" role="alert"><span>{commitsError}</span><button type="button" onClick={() => activeRepoId && void loadCommits(activeRepoId, filters)}>Retry commits</button></div>}
+                  <CommitMetroGraph key={activeRepoId ?? "none"} commits={commits} selectedSha={selectedCommit?.sha ?? null}
+                    branches={branches} authors={authors} filters={filters} total={totalCommits} limit={filters.limit ?? 100} offset={filters.offset ?? 0}
+                    loading={commitsLoading} repoStatus={activeRepo?.status ?? null} ingesting={ingesting} ingestionError={ingestionError}
+                    onSelectCommit={sha => void jumpToCommit(sha)} onSelectRange={(start, end) => void handleSelectRange(start, end)}
+                    onFilterChange={handleFilterChange} onPageChange={handlePageChange} />
+                </section>
+                {(visitedTabs.has("dependencies") || activeTab === "dependencies") && <section className="gw-view" hidden={activeTab !== "dependencies"} aria-label="Dependency map view">
+                  <Suspense fallback={<div className="gw-panel-loading"><Loader2 size={19} className="animate-spin" /><span>Preparing dependency map…</span></div>}>
+                    <DependencyMap key={activeRepoId ?? "none"} graph={dependencyGraph} granularity={dependencyGranularity} selectedModuleId={selectedModuleId}
+                      loading={dependencyLoading} error={dependencyError} onGranularityChange={handleGranularityChange}
+                      onSelectModule={moduleId => handleSelectModule(moduleId)} onSelectFile={jumpToFile}
+                      onRetry={() => { if (activeRepoId) { dependencyCache.current.delete(`${activeRepoId}:${dependencyGranularity}`); lastDepRequestKeyRef.current = `${activeRepoId}:${dependencyGranularity}`; void loadDependencies(activeRepoId, dependencyGranularity); } }} />
+                  </Suspense>
+                </section>}
+                {(visitedTabs.has("health") || activeTab === "health") && <section className="gw-view" hidden={activeTab !== "health"} aria-label="Code health view">
+                  <CodeHealthPanel key={activeRepoId ?? "none"} health={codeHealth} loading={codeHealthLoading} error={codeHealthError}
+                    onSelectFile={jumpToFile} onOpenFileTimeline={jumpToFileTimeline} onFilterByAuthor={handleFilterByAuthor} onAskChatbot={handleAskChatbot}
+                    onRetry={() => { if (activeRepoId) { lastHealthRequestRepoRef.current = activeRepoId; void loadCodeHealth(activeRepoId); } }} />
+                </section>}
+                {(visitedTabs.has("evolution") || activeTab === "evolution") && activeRepoId && repoReady && <section className="gw-view" hidden={activeTab !== "evolution"} aria-label="Evolution view">
+                  <EvolutionStudioPanel key={activeRepoId} repoId={activeRepoId} branches={branches} modules={dependencyGraph?.modules ?? []} knownFiles={knownEvolutionFiles}
+                    initialSubView={evolutionSubView} initialFilePath={evolutionFileTarget} fileNavigationSeq={evolutionFileNavSeq}
+                    onSelectCommit={sha => void jumpToCommit(sha)} onExplainBranchDiff={(base, target) => void handleSelectRange(base, target)}
+                    onOpenInMap={handleOpenModuleInMap} onAskChatbot={handleAskChatbot} />
+                </section>}
+                {(visitedTabs.has("learning") || activeTab === "learning") && activeRepoId && repoReady && <section className="gw-view" hidden={activeTab !== "learning"} aria-label="Learning path view">
+                  <LearningPathPanel key={activeRepoId} repoId={activeRepoId} onOpenInMap={handleOpenModuleInMap} onSelectCommit={sha => void jumpToCommit(sha)} onAskChatbot={handleAskChatbot} />
+                </section>}
+                {!repoReady && (activeTab === "evolution" || activeTab === "learning") && <div className="gw-empty"><Loader2 size={25} /><h2>Repository analysis is not ready yet.</h2><p>This view will become available when indexing finishes.</p></div>}
+              </div>
+              {showInspector && !compact && <aside className="gw-inspector"><header><h2>{activeTab === "dependencies" ? "Module details" : "Commit details"}</h2><button type="button" className="gw-icon-button" aria-label="Close inspector" onClick={() => setInspectorOpen(false)}><X size={17} /></button></header><div className="gw-inspector-body">{inspector}</div></aside>}
             </div>
-          ) : activeTab === "graph" ? (
-            <CommitMetroGraph
-              key={activeRepoId ?? "none"}
-              commits={commits}
-              selectedSha={selectedCommit?.sha ?? null}
-              branches={branches}
-              authors={authors}
-              filters={filters}
-              total={totalCommits}
-              limit={filters.limit ?? 100}
-              offset={filters.offset ?? 0}
-              loading={commitsLoading}
-              repoStatus={activeRepo?.status ?? null}
-              ingesting={ingesting}
-              ingestionError={ingestionError}
-              onSelectCommit={(sha) => void jumpToCommit(sha)}
-              onSelectRange={(start, end) => void handleSelectRange(start, end)}
-              onFilterChange={handleFilterChange}
-              onPageChange={handlePageChange}
-            />
-          ) : activeTab === "dependencies" ? (
-            <DependencyMap
-              key={`${activeRepoId ?? "none"}-${dependencyGranularity}`}
-              graph={dependencyGraph}
-              granularity={dependencyGranularity}
-              selectedModuleId={selectedModuleId}
-              loading={dependencyLoading}
-              error={dependencyError}
-              onGranularityChange={handleGranularityChange}
-              onSelectModule={(moduleId) => handleSelectModule(moduleId)}
-              onSelectFile={jumpToFile}
-              onRetry={() => {
-                if (activeRepoId) {
-                  lastDepRequestKeyRef.current = `${activeRepoId}:${dependencyGranularity}`;
-                  void loadDependencies(activeRepoId, dependencyGranularity);
-                }
-              }}
-            />
-          ) : activeTab === "health" ? (
-            <CodeHealthPanel
-              key={activeRepoId ?? "none"}
-              health={codeHealth}
-              loading={codeHealthLoading}
-              error={codeHealthError}
-              onSelectFile={jumpToFile}
-              onOpenFileTimeline={jumpToFileTimeline}
-              onFilterByAuthor={handleFilterByAuthor}
-              onAskChatbot={handleAskChatbot}
-              onRetry={() => {
-                if (activeRepoId) {
-                  lastHealthRequestRepoRef.current = activeRepoId;
-                  void loadCodeHealth(activeRepoId);
-                }
-              }}
-            />
-          ) : activeTab === "evolution" ? (
-            <EvolutionStudioPanel
-              key={activeRepoId ?? "none"}
-              repoId={activeRepoId}
-              branches={branches}
-              modules={dependencyGraph?.modules ?? []}
-              knownFiles={knownEvolutionFiles}
-              initialSubView={evolutionSubView}
-              initialFilePath={evolutionFileTarget}
-              fileNavigationSeq={evolutionFileNavSeq}
-              onSelectCommit={(sha) => void jumpToCommit(sha)}
-              onExplainBranchDiff={(baseSha, targetSha) =>
-                void handleSelectRange(baseSha, targetSha)
-              }
-              onOpenInMap={handleOpenModuleInMap}
-              onAskChatbot={handleAskChatbot}
-            />
-          ) : (
-            <LearningPathPanel
-              key={activeRepoId ?? "none"}
-              repoId={activeRepoId}
-              onOpenInMap={handleOpenModuleInMap}
-              onSelectCommit={(sha) => void jumpToCommit(sha)}
-              onAskChatbot={handleAskChatbot}
-            />
           )}
-        </div>
+          <footer className="gw-workspace-footer"><span>{formatScopeLabel(activeScope)}</span><span>{llmSettings?.ollama_reachable || llmSettings?.llm_provider === "openai_compatible" ? "Grounded codebase intelligence" : "AI offline · Retrieval and deterministic views available"}</span></footer>
+        </main>
 
-        {/* Right Inspector & Contextual Chat Drawer */}
-        <aside className="flex w-[400px] max-w-[44vw] shrink-0 flex-col border-l border-slate-800 bg-slate-900/40">
-          <div className="min-h-0 flex-1 overflow-hidden">
-            {activeTab === "dependencies" ? (
-              <ModuleInspector
-                key={activeRepoId ?? "none"}
-                module={selectedModule}
-                granularity={dependencyGranularity}
-                files={selectedModuleFiles}
-                outgoing={selectedModuleOutgoing}
-                incoming={selectedModuleIncoming}
-                explanation={moduleExplanation}
-                explanationLoading={moduleExplanationLoading}
-                explanationError={moduleExplanationError}
-                loading={
-                  dependencyLoading &&
-                  (!dependencyGraph ||
-                    dependencyGraph.granularity !== dependencyGranularity)
-                }
-                onSelectModule={(moduleId) => handleSelectModule(moduleId)}
-                onExplainModule={(moduleId, gran, force) =>
-                  void handleExplainModule(moduleId, gran, force)
-                }
-                onSelectFile={jumpToFile}
-                onOpenFileTimeline={jumpToFileTimeline}
-                onSelectCommit={(sha) => void jumpToCommit(sha)}
-                onAskChatbot={handleAskChatbot}
-              />
-            ) : (
-              <CommitInspector
-                key={activeRepoId ?? "none"}
-                commit={selectedCommit}
-                commitLoading={commitLoading}
-                range={selectedRange}
-                rangeLoading={rangeLoading}
-                explanation={explanation}
-                explanationLoading={explanationLoading}
-                explanationError={explanationError}
-                onSelectCommit={(sha) => void jumpToCommit(sha)}
-                onSelectRange={(start, end) => void handleSelectRange(start, end)}
-                onExplainCommit={(sha, force) => void handleExplainCommit(sha, force)}
-                onExplainRange={(start, end, force) => void handleExplainRange(start, end, force)}
-                onSelectFile={jumpToFile}
-                onOpenFileTimeline={jumpToFileTimeline}
-                onAskChatbot={handleAskChatbot}
-              />
-            )}
-          </div>
-
-          {chatOpen && (
-            <ChatbotDrawer
-              key={activeRepoId ?? "none"}
-              repoId={activeRepoId}
-              scope={activeScope}
-              messages={chatMessages}
-              onMessagesChange={setChatMessages}
-              onJumpCommit={(sha) => void jumpToCommit(sha)}
-              onJumpFile={jumpToFile}
-              onClearScope={() => setActiveScope({ type: "repo" })}
-              onClose={() => setChatOpen(false)}
-            />
-          )}
-        </aside>
-      </main>
-    </div>
+        <div className="gw-dock-wrap"><nav className="gw-dock" aria-label="Workspace views" onKeyDown={event => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+          const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+          if (index < 0) return;
+          event.preventDefault();
+          const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+          buttons[next].focus();
+        }}>
+          {TABS.map(tab => { const Icon = tab.icon; return <button type="button" key={tab.id} className="gw-dock-button" aria-current={activeTab === tab.id ? "page" : undefined} aria-label={tab.label} onClick={() => { if (tab.id !== activeTab) switchView(() => setActiveTab(tab.id)); setChatOpen(false); }}><Icon size={19} /><span>{tab.label === "Dependency Map" ? "Dependencies" : tab.label === "Learning Path" ? "Learning" : tab.label === "Graph" ? "History" : tab.label}</span></button>; })}
+          <button type="button" className="gw-dock-button" aria-label="Ask Repo" aria-expanded={chatOpen} onClick={() => setChatOpen(true)}><MessageSquare size={19} /><span>Ask repo</span></button>
+          {(activeTab === "graph" || activeTab === "dependencies") && <button type="button" className="gw-dock-button" aria-label="Toggle inspector" aria-expanded={showInspector} onClick={() => setInspectorOpen(previous => !previous)}><PanelRight size={19} /><span>Inspector</span></button>}
+        </nav></div>
+      </div>
+      <Modal open={repositoryManagerOpen} title="Repositories" onClose={() => setRepositoryManagerOpen(false)} className="gw-repository-modal">
+        <RepoIngestionBar repos={repos} activeRepo={activeRepo} activeRepoId={activeRepoId} progress={progress} llmSettings={llmSettings}
+          submitting={ingesting} error={null} onIngest={handleIngest}
+          onSelectRepo={id => { setRepositoryManagerOpen(false); openWorkspace(); void selectRepo(id); }} onDeleteRepo={handleDeleteRepo} />
+      </Modal>
+      <Modal open={showInspector && compact && workspaceOpen} title={activeTab === "dependencies" ? "Module details" : "Commit details"} onClose={() => setInspectorOpen(false)} className="gw-inspector-modal">{inspector}</Modal>
+      <Modal open={chatOpen && workspaceOpen} title="Ask your repository" onClose={() => setChatOpen(false)} className="gw-chat-modal">
+        <ChatbotDrawer key={activeRepoId ?? "none"} repoId={activeRepoId} scope={activeScope} messages={chatMessages}
+          onMessagesChange={setChatMessages} onJumpCommit={sha => { setChatOpen(false); void jumpToCommit(sha); }}
+          onJumpFile={path => { setChatOpen(false); jumpToFile(path); }} onClearScope={() => setActiveScope({ type: "repo" })} onClose={() => setChatOpen(false)} />
+      </Modal>
+    </>
   );
 }
 

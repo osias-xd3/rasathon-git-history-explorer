@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROMPT_VERSION: str = "v1"
@@ -43,6 +44,16 @@ class Settings(BaseSettings):
     max_commits_per_branch: int = 500
     max_total_commits: int = 2000
     frontend_dist_dir: Path | None = None
+
+    @model_validator(mode="after")
+    def validate_limits(self) -> "Settings":
+        limits = (self.max_repo_size_mb, self.hard_max_repo_size_mb,
+                  self.max_branches, self.max_commits_per_branch, self.max_total_commits)
+        if any(limit <= 0 for limit in limits):
+            raise ValueError("Repository size, branch, and commit limits must be positive.")
+        if self.max_repo_size_mb > self.hard_max_repo_size_mb:
+            raise ValueError("MAX_REPO_SIZE_MB must not exceed HARD_MAX_REPO_SIZE_MB.")
+        return self
 
     def active_profile(self) -> ProviderProfile:
         """Return the resource budget profile matching the configured provider and model."""

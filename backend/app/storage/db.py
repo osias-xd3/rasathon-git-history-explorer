@@ -283,8 +283,17 @@ class RepoDatabase:
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def search_commits_fts(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+    def search_commits_fts(self, query: str, limit: int | None = 20) -> list[dict[str, Any]]:
         """Search indexed commits using FTS5 BM25 ranking."""
+        if limit is None:
+            fts_query = _sanitize_fts_query(query)
+            if fts_query is None:
+                return []
+            with self.connect() as conn:
+                rows = conn.execute(
+                    "SELECT sha FROM fts_commits WHERE fts_commits MATCH ?", (fts_query,)
+                ).fetchall()
+            return [dict(row) for row in rows]
         return self._search_fts(
             "fts_commits", "sha, author, subject, body, files", query, limit
         )

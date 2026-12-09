@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import threading
+import time
 from typing import IO, Literal
 
 from app.ingestion.url_validator import URLValidationError, normalize_github_url
@@ -22,6 +23,8 @@ IngestionErrorCode = Literal[
 
 _WATCHDOG_POLL_INTERVAL_S = 0.25
 _MAX_STDERR_BYTES = 16_384
+_CLONE_TIMEOUT_S = 300
+_CLONE_IDLE_TIMEOUT_S = 45
 
 
 class IngestionError(RuntimeError):
@@ -198,11 +201,19 @@ async def bare_clone_with_watchdog(
     stdout_task = asyncio.create_task(_drain_stream(proc.stdout))
     stderr_task = asyncio.create_task(_drain_stream(proc.stderr, capture_limit=_MAX_STDERR_BYTES))
     wait_task = asyncio.create_task(proc.wait())
+    started = last_progress = time.monotonic()
+    last_size = 0
 
     try:
         while not wait_task.done():
             await asyncio.wait({wait_task}, timeout=_WATCHDOG_POLL_INTERVAL_S)
             current_bytes = _dir_size_bytes(dest_dir)
+            now = time.monotonic()
+            if current_bytes > last_size:
+                last_progress = now
+                last_size = current_bytes
+            if now - started > _CLONE_TIMEOUT_S or now - last_progress > _CLONE_IDLE_TIMEOUT_S:
+                raise IngestionError("clone_failed", "Repository clone timed out. Please retry.")
             if current_bytes > max_bytes:
                 await _terminate_process(proc)
                 shutil.rmtree(dest_dir, ignore_errors=True)
@@ -271,6 +282,7 @@ def _skip_exact(stream: IO[bytes], length: int) -> None:
 def read_head_tree_and_blobs(
     bare_dir: Path,
     max_blob_bytes: int = 250_000,
+    tree_ref: str = "HEAD",
 ) -> tuple[set[str], dict[str, bytes]]:
     """Return ``(all_head_paths, blobs_under_limit)`` from a bare repository's ``HEAD``."""
     ls_res = subprocess.run(
@@ -283,7 +295,7 @@ def read_head_tree_and_blobs(
             "ls-tree",
             "-r",
             "-z",
-            "HEAD",
+            tree_ref,
         ],
         capture_output=True,
         check=False,

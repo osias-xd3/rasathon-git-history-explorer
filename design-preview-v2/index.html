@@ -1,0 +1,2180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="GitWorld · Complete responsive interactive preview combining Charcoal & Cyan palette with VengeanceUI, AnimateUI, and Uilora transition patterns.">
+<title>GitWorld · Start with a repository</title>
+<!--
+  Separate Complete Interactive Preview (design-preview-v2/index.html)
+  Resembles design-preview/index.html structure (centered landing -> morphing surface -> workspace + floating dock)
+  with complete interactive views for every destination and Settings modal.
+
+  Public interaction & animation patterns adapted in clean zero-dependency CSS/JS:
+  - https://www.vengenceui.com/ : spotlight border glow, subtle magnetic hover lift & press feedback, staggered arrivals
+  - https://animate-ui.com/   : sliding pill tab indicators, directional view transitions, spring drawer/modal & shared dock tooltip
+  - https://www.uilora.com/     : clean bento metric composition, progressive AI shimmer states, responsive fluid workspace
+
+  Preview prototype only (uses realistic sample repository datasets for instant review; real backend/Ollama APIs wire in React phase).
+  Theme: Charcoal & Obsidian (#0B0C10 primary canvas, #141B29/#1F2833 secondary surfaces, #66FCF1/#45A29E contrast cyan).
+-->
+<style>
+  :root {
+    --background: #0B0C10;
+    --surface: #141B29;
+    --slate: #1F2833;
+    --raised: #1C2636;
+    --text: #E2E8F0;
+    --muted: #94A3B8;
+    --quiet: #64748B;
+    --accent: #66FCF1;
+    --teal: #45A29E;
+    --border: rgba(148, 163, 184, 0.14);
+    --line: color-mix(in srgb, var(--slate), var(--teal) 32%);
+    --warn: #FBBF24;
+    --danger: #F87171;
+    --ok: #34D399;
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --spring: cubic-bezier(0.22, 1.25, 0.36, 1);
+    font-family: Inter, "Segoe UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    color: var(--text);
+    background: var(--background);
+    font-synthesis: none;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { max-width: 100%; overflow-x: clip; }
+  body { margin: 0; min-width: 280px; -webkit-font-smoothing: antialiased; background: var(--background); }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  button:disabled { cursor: wait; opacity: 0.65; }
+  button, a, input, select { outline-offset: 4px; }
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); }
+  h1, h2, h3, h4, p { margin: 0; }
+  svg { display: block; }
+  code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+  .icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .skip { position: fixed; top: -80px; left: 20px; z-index: 120; padding: 11px 16px; border-radius: 10px; background: var(--accent); color: var(--background); font-size: 13px; font-weight: 600; text-decoration: none; }
+  .skip:focus { top: 14px; }
+  [hidden] { display: none !important; }
+
+  /* VengeanceUI-inspired spotlight card & kinetic surface feedback */
+  .spotlight-card {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    transition: border-color 220ms var(--ease), transform 220ms var(--ease), background 220ms var(--ease), box-shadow 220ms var(--ease);
+    overflow: hidden;
+  }
+  .spotlight-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--accent) 12%, transparent), transparent 65%);
+    transition: opacity 240ms var(--ease);
+  }
+  .spotlight-card:hover::before { opacity: 1; }
+  .spotlight-card:hover { border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--slate);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    transition: transform 180ms var(--spring), background 180ms var(--ease), border-color 180ms var(--ease), color 180ms var(--ease), box-shadow 200ms var(--ease);
+  }
+  .btn:hover { background: var(--raised); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); transform: translateY(-1px); }
+  .btn:active { transform: translateY(1px) scale(0.985); }
+  .btn-accent {
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+    color: var(--accent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+  .btn-accent:hover {
+    background: var(--accent);
+    color: var(--background);
+    border-color: var(--accent);
+    box-shadow: 0 6px 24px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .btn-ghost { background: transparent; }
+
+  /* Stage 1: Landing Hero (mirrors design-preview/index.html structure) */
+  .screen { min-height: 100svh; }
+  .welcome { position: relative; isolation: isolate; display: flex; flex-direction: column; overflow: hidden; background: var(--background); }
+  .ambient { position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--background) url("assets/repository-history-poster.webp") center / cover no-repeat; }
+  .ambient video { width: 100%; height: 100%; position: absolute; inset: 0; object-fit: cover; opacity: 0; transition: opacity 550ms ease; }
+  .ambient.has-frame:not(.still) video { opacity: 1; }
+  .ambient::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(ellipse 46% 65% at 50% 46%, color-mix(in srgb, var(--background) 96%, transparent) 0%, color-mix(in srgb, var(--background) 82%, transparent) 48%, color-mix(in srgb, var(--background) 28%, transparent) 100%),
+      linear-gradient(0deg, var(--background), transparent 24%, transparent 78%, color-mix(in srgb, var(--background) 62%, transparent));
+  }
+
+  .masthead { display: flex; justify-content: space-between; align-items: center; padding: 28px 40px; gap: 16px; }
+  .wordmark { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; letter-spacing: -0.015em; }
+  .wordmark .icon { width: 20px; height: 22px; color: var(--accent); }
+  .preview-tag {
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 82%, transparent);
+    backdrop-filter: blur(8px);
+  }
+  .preview-tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+
+  .entry { width: min(100%, 780px); padding: 40px 24px 80px; margin: auto; text-align: center; }
+  .entry-mark {
+    display: grid;
+    place-items: center;
+    width: 54px;
+    height: 54px;
+    border: 1px solid var(--line);
+    border-radius: 17px;
+    background: var(--surface);
+    color: var(--accent);
+    margin: 0 auto 28px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  .entry-mark .icon { width: 25px; height: 25px; }
+  .entry h1 { font-size: clamp(38px, 4.8vw, 64px); font-weight: 500; letter-spacing: -0.055em; line-height: 1.12; }
+  .entry h1 span { color: var(--accent); }
+  .subtitle { margin: 20px auto 32px; max-width: 440px; color: var(--muted); font-size: 14px; line-height: 1.75; }
+
+  .repo-form { max-width: 600px; margin: 0 auto; }
+  .input-shell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-height: 66px;
+    gap: 14px;
+    padding: 10px 12px 10px 20px;
+    border: 1px solid color-mix(in srgb, var(--background), var(--accent) 34%);
+    border-radius: 16px;
+    background: var(--surface);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+    transition: border-color 200ms var(--ease), box-shadow 200ms var(--ease), background 200ms var(--ease);
+  }
+  .input-shell > .icon { color: var(--muted); width: 19px; height: 19px; }
+  .input-shell:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent), 0 16px 44px rgba(0, 0, 0, 0.55);
+    background: var(--slate);
+  }
+  .input-shell.invalid { border-style: dashed; border-color: var(--danger); }
+  #repo-url { min-width: 0; flex: 1; padding: 10px 0; color: var(--text); background: transparent; border: 0; outline: 0; font-size: 13.5px; letter-spacing: -0.01em; }
+  #repo-url::placeholder { color: var(--quiet); opacity: 1; }
+  .submit {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 44px;
+    padding: 0 15px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--background), var(--accent) 36%);
+    color: var(--accent);
+    background: color-mix(in srgb, var(--background), var(--accent) 11%);
+    font-size: 11px;
+    font-weight: 600;
+    transition: background 180ms var(--ease), border-color 180ms var(--ease), transform 200ms var(--spring), color 180ms var(--ease);
+  }
+  .submit .icon { width: 16px; height: 16px; }
+  .submit:hover { background: var(--accent); color: var(--background); border-color: var(--accent); transform: translateY(-1px); }
+  .submit:active { transform: translateY(1px) scale(0.97); }
+  .input-help { color: var(--quiet); font-size: 11px; line-height: 1.7; margin-top: 12px; }
+  .input-help strong { color: var(--muted); font-weight: 500; }
+  .form-status { min-height: 22px; margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: var(--accent); }
+  .form-status.error { color: var(--danger); }
+
+  .sample-picks { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+  .sample-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    color: var(--muted);
+    font-size: 11.5px;
+    transition: transform 200ms var(--spring), border-color 180ms var(--ease), color 180ms var(--ease), background 180ms var(--ease);
+  }
+  .sample-pill:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); background: var(--slate); }
+  .sample-pill .icon { width: 13px; height: 13px; color: var(--teal); }
+
+  .feature-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; padding: 0; margin: 28px 0 0; list-style: none; }
+  .feature-list li { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; }
+  .feature-list .icon { width: 15px; height: 15px; color: var(--teal); }
+
+  .landing-footer { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; padding: 22px 40px 28px; color: var(--quiet); font-size: 11px; }
+  .motion-control { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 7px 11px; color: var(--muted); background: color-mix(in srgb, var(--surface) 86%, transparent); border: 1px solid var(--border); border-radius: 8px; font-size: 11px; transition: color 180ms, border-color 180ms, transform 180ms var(--spring); }
+  .motion-control:hover { color: var(--accent); border-color: var(--teal); transform: translateY(-1px); }
+  .motion-control .icon { width: 12px; height: 12px; }
+
+  .entry > *, .masthead, .landing-footer { animation: arrive 420ms var(--ease) backwards; }
+  .entry h1 { animation-delay: 40ms; }
+  .subtitle { animation-delay: 80ms; }
+  .repo-form { animation-delay: 115ms; }
+  .sample-picks { animation-delay: 145ms; }
+  .feature-list { animation-delay: 175ms; }
+
+  .welcome.leaving .entry, .welcome.leaving .masthead, .welcome.leaving .landing-footer {
+    opacity: 0;
+    transform: translateY(-5px);
+    transition: opacity 160ms, transform 220ms var(--ease);
+  }
+  .transition-surface {
+    position: fixed;
+    z-index: 90;
+    inset: 0;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    transform-origin: top left;
+    transform: translate(var(--x), var(--y)) scale(var(--sx), var(--sy));
+    opacity: 1;
+    pointer-events: none;
+    transition: transform 420ms var(--ease), border-radius 420ms var(--ease), opacity 180ms;
+  }
+  .transition-surface.expanded { transform: translate(0, 0) scale(1, 1); border-radius: 0; }
+  .transition-surface.finished { opacity: 0; }
+
+  /* Stage 2: Full Interactive Workspace */
+  .workspace { min-height: 100svh; padding: 84px 24px 136px; position: relative; }
+  .workspace.arriving .workspace-shell { animation: arrive 360ms var(--ease) backwards; }
+  .workspace.arriving .dock-wrap { animation: dock-arrive 420ms var(--spring) backwards; }
+  .workspace.returning { opacity: 0; transform: translateY(6px); transition: opacity 180ms, transform 180ms; }
+
+  /* Top Spotlight Chrome Bar */
+  .topbar {
+    position: fixed;
+    top: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(calc(100% - 28px), 1240px);
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
+  }
+  .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .repo-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    font-size: 12px;
+    min-width: 0;
+  }
+  .repo-badge .icon { width: 14px; height: 14px; color: var(--accent); }
+  .repo-select {
+    background: transparent;
+    border: 0;
+    outline: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
+    cursor: pointer;
+    max-width: 240px;
+  }
+  .repo-select option { background: var(--surface); color: var(--text); }
+  .cap-pill {
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 500;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+
+  .workspace-shell { width: min(100%, 1240px); margin: 0 auto; position: relative; z-index: 1; }
+  .ws-bg-wrap {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .ws-bg-glow {
+    position: absolute;
+    inset: -20%;
+    background:
+      radial-gradient(45% 42% at 20% 24%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%),
+      radial-gradient(40% 38% at 82% 72%, color-mix(in srgb, var(--teal) 9%, transparent), transparent 72%);
+    animation: ambient-drift 22s ease-in-out infinite alternate;
+  }
+  .ws-bg-grid {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 80% 75% at 50% 45%, #000 35%, transparent 100%);
+  }
+  #bg-network {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0.72;
+    transition: opacity 300ms var(--ease);
+  }
+  .ws-bg-wrap.paused #bg-network, .ws-bg-wrap.paused .ws-bg-glow { animation-play-state: paused; opacity: 0.22; }
+  @keyframes ambient-drift {
+    0% { transform: translate3d(-2%, -1.5%, 0) scale(1); }
+    100% { transform: translate3d(2.5%, 2%, 0) scale(1.06); }
+  }
+
+  /* AnimateUI-inspired directional page transitions */
+  .page-frame { transition: opacity 150ms var(--ease), transform 200ms var(--ease); }
+  .page-frame.leaving-left { opacity: 0; transform: translateX(-14px); }
+  .page-frame.leaving-right { opacity: 0; transform: translateX(14px); }
+  .page-frame.entering-from-right { animation: slide-in-right 280ms var(--spring) backwards; }
+  .page-frame.entering-from-left { animation: slide-in-left 280ms var(--spring) backwards; }
+
+  .view-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .view-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--accent);
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    margin-bottom: 6px;
+  }
+  .view-head h1 { font-size: clamp(22px, 2.8vw, 30px); font-weight: 550; letter-spacing: -0.03em; line-height: 1.2; outline: none; }
+  .view-head p { color: var(--muted); font-size: 13px; line-height: 1.6; max-width: 620px; margin-top: 6px; }
+  .view-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+  /* Bento KPI Strip (Uilora + VengeanceUI) */
+  .bento-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .kpi-card { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .kpi-top { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  .kpi-top .icon { width: 16px; height: 16px; color: var(--accent); }
+  .kpi-value { font-size: 26px; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+  .kpi-meta { font-size: 11px; color: var(--quiet); }
+
+  /* Split Workbench Grids */
+  .split-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.95fr); gap: 14px; align-items: start; }
+  .panel-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  .panel-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 550; }
+  .panel-title .icon { width: 15px; height: 15px; color: var(--accent); }
+  .panel-body { padding: 18px; }
+
+  /* Filter Toolbar & Segmented Sliding Pill (AnimateUI TabsHighlight pattern) */
+  .filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .field {
+    height: 34px;
+    padding: 0 11px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    color: var(--text);
+    font-size: 12px;
+    outline: none;
+    transition: border-color 180ms var(--ease);
+  }
+  .field:focus { border-color: var(--accent); }
+  .segmented {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 3px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    gap: 2px;
+  }
+  .seg-pill {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    height: calc(100% - 6px);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent) 16%, var(--slate));
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    pointer-events: none;
+    transition: transform 280ms var(--spring), width 280ms var(--spring);
+  }
+  .seg-btn {
+    position: relative;
+    z-index: 1;
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    transition: color 180ms var(--ease);
+    white-space: nowrap;
+  }
+  .seg-btn[aria-selected="true"] { color: var(--accent); }
+
+  /* Interactive Multi-Lane Metro Commit Timeline (Aligned SVG + Card Layer) */
+  .dag-wrap { position: relative; padding-left: 56px; }
+  .metro-svg { position: absolute; top: 0; left: 0; width: 56px; height: 100%; pointer-events: none; overflow: visible; }
+  .commit-list { display: flex; flex-direction: column; gap: 8px; }
+  .commit-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--background) 68%, var(--surface));
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 180ms var(--ease), background 180ms var(--ease), box-shadow 180ms var(--ease);
+  }
+  .commit-row:hover { border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); background: var(--raised); }
+  .commit-row.active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  .metro-rail { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .metro-node-ring { transition: r 180ms var(--spring), stroke-width 180ms; }
+  .commit-info { min-width: 0; }
+  .commit-msg { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .commit-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 5px; font-size: 11px; color: var(--muted); }
+  .sha-chip, .branch-chip, .tag-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    border: 1px solid var(--border);
+    background: var(--background);
+  }
+  .sha-chip { color: var(--accent); font-family: "JetBrains Mono", monospace; }
+  .branch-chip { color: var(--teal); }
+  .tag-chip.high { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+  .tag-chip.med { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .tag-chip.low { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+
+  /* AI Synthesis & Shimmer Cards */
+  .ai-box {
+    margin-top: 14px;
+    padding: 14px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+    background: color-mix(in srgb, var(--background) 78%, var(--accent) 4%);
+  }
+  .ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-size: 11px; color: var(--accent); font-weight: 600; }
+  .ai-text { font-size: 12.5px; line-height: 1.7; color: var(--text); }
+  .ai-shimmer {
+    height: 12px;
+    border-radius: 6px;
+    margin-bottom: 8px;
+    background: linear-gradient(90deg, var(--slate) 25%, color-mix(in srgb, var(--accent) 18%, var(--slate)) 50%, var(--slate) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.2s infinite linear;
+  }
+  .file-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .file-chip {
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .citation-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .cite-btn {
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+    background: color-mix(in srgb, var(--accent) 8%, var(--background));
+    color: var(--accent);
+    font-family: "JetBrains Mono", monospace;
+    font-size: 10.5px;
+    transition: transform 160ms var(--spring), background 160ms;
+  }
+  .cite-btn:hover { transform: translateY(-1px); background: color-mix(in srgb, var(--accent) 18%, var(--background)); }
+
+  /* Dependency SVG Graph (Outer translate group separated cleanly from inner hover scale) */
+  .graph-stage {
+    position: relative;
+    min-height: 360px;
+    border-radius: 12px;
+    background:
+      radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 65%),
+      linear-gradient(rgba(148, 163, 184, 0.05) 1px, transparent 1px) 0 0 / 28px 28px,
+      linear-gradient(90deg, rgba(148, 163, 184, 0.05) 1px, transparent 1px) 0 0 / 28px 28px,
+      var(--background);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .graph-svg { width: 100%; height: auto; min-height: 330px; max-height: 390px; display: block; }
+  .dep-edge { stroke: rgba(148, 163, 184, 0.3); stroke-width: 1.8; fill: none; transition: stroke 220ms var(--ease), stroke-width 220ms; }
+  .dep-edge.active { stroke: var(--accent); stroke-width: 2.3; stroke-dasharray: 6 4; animation: edge-flow 1.4s linear infinite; }
+  .dep-node { cursor: pointer; }
+  .dep-node-card { transition: transform 200ms var(--spring); transform-box: fill-box; transform-origin: center; }
+  .dep-node:hover .dep-node-card { transform: scale(1.03); }
+  .dep-node rect { fill: var(--surface); stroke: var(--border); stroke-width: 1.4; rx: 10; transition: stroke 200ms, fill 200ms; }
+  .dep-node.selected rect, .dep-node:hover rect { stroke: var(--accent); fill: var(--raised); }
+  .dep-node.selected .dep-node-badge { fill: var(--accent); }
+
+  /* Accordion Rows for Code Health */
+  .health-row { border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--background) 70%, var(--surface)); overflow: hidden; transition: border-color 180ms; }
+  .health-row + .health-row { margin-top: 8px; }
+  .health-row.open { border-color: color-mix(in srgb, var(--accent) 38%, var(--border)); }
+  .health-trigger {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) 110px 80px 80px 24px;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+  }
+  .health-trigger:hover { background: var(--raised); }
+  .health-bar-track { height: 6px; border-radius: 999px; background: var(--background); overflow: hidden; }
+  .health-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--teal), var(--accent)); transition: width 500ms var(--spring); }
+  .accordion-body {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 260ms var(--ease);
+  }
+  .health-row.open .accordion-body { grid-template-rows: 1fr; }
+  .accordion-inner { overflow: hidden; }
+  .accordion-content { padding: 0 14px 14px; border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted); }
+
+  /* Learning Path Cards */
+  .learning-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .step-card { padding: 18px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; }
+  .step-card.done { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+  .step-num { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: color-mix(in srgb, var(--accent) 14%, var(--background)); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+  .step-card.done .step-num { background: color-mix(in srgb, var(--ok) 15%, var(--background)); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+
+  /* Ask Repo Q&A Stream */
+  .chat-shell { display: grid; grid-template-rows: auto 1fr auto; height: 480px; }
+  .chat-messages { padding: 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 82%; padding: 12px 15px; border-radius: 14px; font-size: 13px; line-height: 1.65; animation: arrive 240ms var(--spring) backwards; }
+  .msg.user { align-self: flex-end; background: color-mix(in srgb, var(--accent) 14%, var(--slate)); border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
+  .msg.assistant { align-self: flex-start; background: var(--background); border: 1px solid var(--border); }
+  .msg-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 10.5px; color: var(--accent); }
+  .chat-composer { padding: 12px 16px; border-top: 1px solid var(--border); display: flex; gap: 8px; align-items: center; }
+
+  /* Floating Bottom Dock + AnimateUI Sliding Pill + Shared Tooltip */
+  .dock-wrap { position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 45; max-width: calc(100vw - 24px); width: max-content; }
+  .dock-label { color: var(--quiet); text-align: center; margin-bottom: 8px; font-size: 10px; letter-spacing: 0.03em; pointer-events: none; }
+  .dock {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px;
+    max-width: calc(100vw - 24px);
+    overflow-x: auto;
+    border: 1px solid color-mix(in srgb, var(--background), var(--accent) 26%);
+    border-radius: 20px;
+    background: color-mix(in srgb, var(--slate) 90%, transparent);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 16px 46px rgba(0, 0, 0, 0.72);
+    scrollbar-width: none;
+  }
+  .dock::-webkit-scrollbar { display: none; }
+  .dock-active-pill {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    height: calc(100% - 12px);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--accent) 15%, var(--background));
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    pointer-events: none;
+    transition: transform 320ms var(--spring), width 320ms var(--spring);
+  }
+  .dock-button {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 74px;
+    min-height: 56px;
+    padding: 8px 4px;
+    border: 0;
+    border-radius: 14px;
+    color: var(--muted);
+    background: transparent;
+    transition: color 180ms var(--ease), transform 200ms var(--spring);
+  }
+  .dock-button span { font-size: 10px; white-space: nowrap; }
+  .dock-button .icon { width: 18px; height: 18px; transition: transform 220ms var(--spring), color 180ms; }
+  .dock-button:hover { color: var(--text); }
+  .dock-button:hover .icon { transform: translateY(-2px) scale(1.08); color: var(--accent); }
+  .dock-button[aria-current="page"] { color: var(--accent); }
+  .dock-button:active { transform: scale(0.95); }
+
+  .dock-tooltip {
+    position: fixed;
+    z-index: 60;
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--background);
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+    color: var(--text);
+    font-size: 11px;
+    pointer-events: none;
+    white-space: nowrap;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    transform: translate(-50%, 6px);
+    transition: left 200ms var(--spring), top 200ms var(--spring), opacity 140ms var(--ease), transform 180ms var(--spring);
+  }
+  .dock-tooltip.visible { opacity: 1; transform: translate(-50%, 0); }
+
+  /* Spring Modal Dialog & Mobile Inspector Sheet */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(5, 7, 11, 0.72);
+    backdrop-filter: blur(8px);
+    animation: fade-in 180ms var(--ease);
+  }
+  .modal-dialog {
+    width: min(100%, 480px);
+    padding: 22px;
+    border-radius: 18px;
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+    background: var(--surface);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    animation: modal-pop 240ms var(--spring);
+  }
+  .modal-row { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+  .modal-row label { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+
+  .mobile-inspector-btn { display: none; }
+  .sheet-close { display: none; }
+
+  @keyframes arrive { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes dock-arrive { from { opacity: 0; transform: translate(-50%, 14px); } to { opacity: 1; transform: translate(-50%, 0); } }
+  @keyframes slide-in-right { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes slide-in-left { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes modal-pop { from { opacity: 0; transform: scale(0.95) translateY(8px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  @keyframes edge-flow { to { stroke-dashoffset: -20; } }
+
+  @media (max-width: 1023px) {
+    .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .split-grid { grid-template-columns: 1fr; }
+    .learning-list { grid-template-columns: 1fr; }
+    .mobile-inspector-btn { display: inline-flex; }
+    .inspector-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(100vw, 400px);
+      z-index: 70;
+      border-radius: 18px 0 0 18px;
+      overflow-y: auto;
+      transform: translateX(104%);
+      transition: transform 280ms var(--spring);
+      box-shadow: -20px 0 50px rgba(0, 0, 0, 0.7);
+    }
+    .inspector-drawer.mobile-open { transform: translateX(0); }
+    .sheet-close { display: inline-flex; }
+  }
+
+  @media (max-width: 640px) {
+    .masthead { padding: 20px; }
+    .topbar { top: 10px; padding: 7px 10px; border-radius: 13px; }
+    .status-pill, .cap-pill { display: none; }
+    .repo-select { max-width: 135px; }
+    .workspace { padding: 76px 14px 124px; }
+    .entry { padding: 28px 18px 54px; }
+    .input-shell { min-height: 58px; padding: 8px 9px 8px 14px; gap: 8px; }
+    #repo-url { font-size: 16px; }
+    .submit span { display: none; }
+    .submit { width: 40px; height: 40px; padding: 0; }
+    .bento-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .kpi-value { font-size: 21px; }
+    .health-trigger { grid-template-columns: minmax(0, 1fr) 70px 24px; }
+    .health-hide-sm { display: none; }
+    .dock-button { width: 62px; min-height: 52px; }
+    .dock-button span { font-size: 9px; }
+    .dock-tooltip { display: none; }
+    .msg { max-width: 94%; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+    .dep-edge.active { animation: none; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" id="skip" href="#repo-url">Skip to repository input</a>
+
+<!-- Shared Crisp Line Icon Registry -->
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 4 12 8-12 8Z"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 3v12M18 9a6 6 0 0 1-6 6H6"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 13 4-4M8 15l-2 2a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0M16 9l2-2a4 4 0 0 1 6 6l-5 5a4 4 0 0 1-6 0" transform="translate(2 0) scale(.83 1)"/></symbol>
+    <symbol id="i-enter" viewBox="0 0 24 24"><path d="M19 5v8H5m5-5-5 5 5 5"/></symbol>
+    <symbol id="i-network" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="6" rx="1"/><rect x="2" y="16" width="7" height="5" rx="1"/><rect x="15" y="16" width="7" height="5" rx="1"/><path d="M12 9v4M5.5 16v-3h13v3"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5ZM20 2v4M18 4h4"/></symbol>
+    <symbol id="i-repo" viewBox="0 0 24 24"><path d="M5 19V5a2 2 0 0 1 2-2h13v18H7a2 2 0 0 1 0-4h13M9 7h6M9 11h4"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5v16M3 3h5a4 4 0 0 1 4 3 4 4 0 0 1 4-3h5v16h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3Z"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></symbol>
+  </defs>
+</svg>
+
+<!-- STAGE 1: LANDING SCREEN -->
+<div class="screen welcome" id="welcome">
+  <div class="ambient" id="ambient" aria-hidden="true">
+    <video id="history-video" muted loop playsinline preload="none" poster="assets/repository-history-poster.webp" data-src="assets/repository-history.mp4" tabindex="-1" disablepictureinpicture></video>
+  </div>
+  <header class="masthead">
+    <div class="wordmark"><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>GitWorld</div>
+    <span class="preview-tag">Complete Frontend Preview · v2</span>
+  </header>
+
+  <main class="entry" id="entry">
+    <div class="entry-mark" aria-hidden="true"><svg class="icon"><use href="#i-branch"/></svg></div>
+    <h1>Understand any<br><span>repository.</span></h1>
+    <p class="subtitle">A link is all you need to start.<br>Explore commit history, dependencies, health hotspots, and ask your codebase.</p>
+
+    <form class="repo-form" id="repo-form" novalidate>
+      <label for="repo-url" class="sr-only">Public GitHub repository link</label>
+      <div class="input-shell spotlight-card" id="input-shell">
+        <svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>
+        <input id="repo-url" name="repository" type="text" inputmode="url" enterkeyhint="go" placeholder="Paste a GitHub repository link (e.g. github.com/upstash/jstack)" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="2048" aria-describedby="input-help form-status" required>
+        <button class="submit" id="submit" type="submit" aria-label="Explore repository — press Enter" title="Explore repository (Enter)"><span>Enter</span><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></button>
+      </div>
+      <p class="input-help" id="input-help">Public GitHub repositories <span aria-hidden="true">·</span> Press <strong>Enter</strong> to launch workspace</p>
+      <p class="form-status" id="form-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </form>
+
+    <div class="sample-picks" aria-label="Quick launch sample repositories">
+      <button class="sample-pill" type="button" data-sample="book-store"><svg class="icon"><use href="#i-repo"/></svg>JosephDoUrden/Book-Store-Project</button>
+      <button class="sample-pill" type="button" data-sample="jstack"><svg class="icon"><use href="#i-repo"/></svg>upstash/jstack</button>
+    </div>
+
+    <ul class="feature-list" aria-label="What you can explore">
+      <li><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>Commit Metro DAG</li>
+      <li><svg class="icon" aria-hidden="true"><use href="#i-network"/></svg>Dependency Map</li>
+      <li><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Code Health</li>
+      <li><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Grounded Q&amp;A</li>
+    </ul>
+  </main>
+
+  <footer class="landing-footer">
+    <span>Standalone review build · Sample repository datasets active for fast interaction testing.</span>
+    <button class="motion-control" id="motion-control" type="button" aria-label="Pause background video">
+      <svg class="icon" aria-hidden="true"><use id="motion-icon" href="#i-pause"/></svg>
+      <span id="motion-label">Pause background</span>
+    </button>
+  </footer>
+</div>
+
+<div class="transition-surface" id="transition-surface" aria-hidden="true" hidden></div>
+
+<!-- STAGE 2: COMPLETE WORKSPACE -->
+<div class="screen workspace" id="workspace" hidden>
+  <!-- Continuous Ambient Background Layer -->
+  <div class="ws-bg-wrap" id="ws-bg-wrap" aria-hidden="true">
+    <div class="ws-bg-glow"></div>
+    <div class="ws-bg-grid"></div>
+    <canvas id="bg-network"></canvas>
+  </div>
+
+  <!-- Top Spotlight Utility Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="btn" id="back" aria-label="Return to repository input">
+        <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg><span>Repos</span>
+      </button>
+      <div class="repo-badge">
+        <svg class="icon" aria-hidden="true"><use href="#i-repo"/></svg>
+        <label for="repo-switcher" class="sr-only">Switch sample repository</label>
+        <select class="repo-select" id="repo-switcher">
+          <option value="book-store">JosephDoUrden/Book-Store-Project</option>
+          <option value="jstack">upstash/jstack</option>
+        </select>
+        <span class="cap-pill" id="cap-pill">33 commits</span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <button class="btn" id="ws-motion-toggle" type="button" aria-label="Pause background animation" title="Toggle background animation">
+        <svg class="icon" aria-hidden="true"><use id="ws-motion-icon" href="#i-pause"/></svg>
+      </button>
+      <span class="status-pill" id="llm-pill"><span class="status-dot"></span><span id="llm-pill-text">ollama · qwen2.5-coder:3b</span></span>
+      <button class="btn" id="open-settings" type="button" aria-label="Runtime LLM &amp; Cap Settings">
+        <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>Settings</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace-shell">
+    <div class="page-frame" id="page-frame">
+      <!-- 1. OVERVIEW VIEW -->
+      <section class="view-section" id="view-overview" data-view="overview">
+        <div class="view-head">
+          <div>
+            <div class="view-eyebrow"><svg class="icon" style="width:13px;height:13px"><use href="#i-repo"/></svg>Repository Overview</div>
+            <h1 id="page-title" tabindex="-1">Understand the shape before reading the diff.</h1>
+            <p id="overview-subtitle">Deterministic git DAG metrics paired with on-demand grounded explanations.</p>
+          </div>
+          <div class="view-actions">
+            <button class="btn btn-accent" type="button" id="overview-explain-btn"><svg class="icon"><use href="#i-spark"/></svg>Explain Architecture</button>
+          </div>
+        </div>
+
+        <div class="bento-grid" id="overview-bento"></div>
+
+        <div class="split-grid">
+          <div class="spotlight-card">
+            <div class="panel-header">
+              <div class="panel-title"><svg class="icon"><use href="#i-branch"/></svg>Recent Commit Pulse</div>
+              <button class="btn" type="button" data-jump="history">Open Full DAG</button>
+            </div>
+            <div class="panel-body">
+              <div class="dag-wrap">
+                <svg class="metro-svg" id="overview-metro-svg" aria-hidden="true"></svg>
+                <div class="commit-list" id="overview-commits"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="spotlight-card">
+            <div class="panel-header">
+              <div class="panel-title"><svg class="icon"><use href="#i-spark"/></svg>AI Repository Summary</div>
+              <span class="tag-chip low mono" id="overview-mode-pill">grounded · llm</span>
+            </div>
+            <div class="panel-body">
+              <div id="overview-ai-body"></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:16px">
+                <button class="btn" type="button" data-jump="dependencies"><svg class="icon"><use href="#i-network"/></svg>Dependencies</button>
+                <button class="btn" type="button" data-jump="health"><svg class="icon"><use href="#i-activity"/></svg>Code Health</button>
+                <button class="btn" type="button" data-jump="evolution"><svg class="icon"><use href="#i-clock"/></svg>Evolution</button>
+                <button class="btn" type="button" data-jump="learning"><svg class="icon"><use href="#i-book"/></svg>Learning Path</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. HISTORY (COMMIT METRO DAG + INSPECTOR) -->
+      <section class="view-section" id="view-history" data-view="history" hidden>
+        <div class="view-head">
+          <div>
+            <div class="view-eyebrow"><svg class="icon" style="width:13px;height:13px"><use href="#i-branch"/></svg>Commit Metro DAG</div>
+            <h1>Follow every merge, branch, and milestone.</h1>
+            <p>Filter commits by branch or keyword, or select any node to inspect changed files and generate grounded explanations.</p>
+          </div>
+          <div class="view-actions">
+            <div class="filter-bar">
+              <label for="branch-filter" class="sr-only">Filter by branch</label>
+              <select class="field" id="branch-filter"></select>
+              <label for="commit-search" class="sr-only">Search commits</label>
+              <input class="field" id="commit-search" type="search" placeholder="Filter message or SHA...">
+              <button class="btn mobile-inspector-btn" type="button" id="open-commit-drawer"><svg class="icon"><use href="#i-spark"/></svg>Inspector</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="spotlight-card">
+            <div class="panel-header">
+              <div class="panel-title"><svg class="icon"><use href="#i-branch"/></svg><span id="dag-count-label">Commits</span></div>
+              <span class="mono" style="font-size:11px;color:var(--muted)" id="dag-branch-label">main</span>
+            </div>
+            <div class="panel-body">
+              <div class="dag-wrap">
+                <svg class="metro-svg" id="history-metro-svg" aria-hidden="true"></svg>
+                <div class="commit-list" id="history-commits"></div>
+              </div>
+            </div>
+          </div>
+
+          <aside class="spotlight-card inspector-drawer" id="commit-inspector" aria-label="Commit Inspector">
+            <div class="panel-header">
+              <div class="panel-title"><svg class="icon"><use href="#i-spark"/></svg>Commit Inspector</div>
+              <button class="btn sheet-close" type="button" data-close-drawer="commit-inspector" aria-label="Close Inspector"><svg class="icon"><use href="#i-close"/></svg></button>
+            </div>
+            <div class="panel-body" id="commit-inspector-body"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 3. DEPENDENCIES (MAP + MODULE INSPECTOR) -->
+      <section class="view-section" id="view-dependencies" data-view="dependencies" hidden>
+        <div class="view-head">
+          <div>
+            <div class="view-eyebrow"><svg class="icon" style="width:13px;height:13px"><use href="#i-network"/></svg>Architecture &amp; Dependencies</div>
+            <h1>See how modules depend on one another.</h1>
+            <p>Switch between Top-level and Submodule views; click any node to inspect inbound/outbound imports.</p>
+          </div>
+          <div class="view-actions">
+            <div class="segmented" role="tablist" aria-label="Dependency granularity" data-segmented="dep">
+              <div class="seg-pill" id="dep-pill"></div>
+              <button class="seg-btn" role="tab" aria-selected="true" data-granularity="submodule">Submodule</button>
+              <button class="seg-btn" role="tab" aria-selected="false" data-granularity="top_level">Top-level</button>
+            </div>
+            <button class="btn mobile-inspector-btn" type="button" id="open-module-drawer"><svg class="icon"><use href="#i-network"/></svg>Module</button>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="spotlight-card">
+            <div class="panel-header">
+              <div class="panel-title"><svg class="icon"><use href="#i-network"/></svg>Interactive Module Graph</div>
+              <span class="mono" style="font-size:11px;color:var(--muted)" id="dep-stats-label"></span>
+            </div>
+            <div class="panel-body">
+              <div class="graph-stage">
+                <svg class="graph-svg" id="dep-svg" viewBox="0 0 680 370" role="img" aria-label="Module dependency graph"></svg>
+              </div>
+            </div>
+          </div>
+
+          <aside class="spotlight-card inspector-drawer" id="module-inspector" aria-label="Module Inspector">
+            <div class="panel-header">
+              <div class="panel-title"><svg class="icon"><use href="#i-repo"/></svg>Module Inspector</div>
+              <button class="btn sheet-close" type="button" data-close-drawer="module-inspector" aria-label="Close Module Inspector"><svg class="icon"><use href="#i-close"/></svg></button>
+            </div>
+            <div class="panel-body" id="module-inspector-body"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 4. CODE HEALTH -->
+      <section class="view-section" id="view-health" data-view="health" hidden>
+        <div class="view-head">
+          <div>
+            <div class="view-eyebrow"><svg class="icon" style="width:13px;height:13px"><use href="#i-activity"/></svg>Code Health &amp; Risk Hotspots</div>
+            <h1>Pinpoint churn hotspots and shared ownership.</h1>
+            <p>Click any file hotspot to expand ownership details, churn ratio, and quick navigation actions.</p>
+          </div>
+          <div class="view-actions">
+            <div class="segmented" role="tablist" aria-label="Filter severity" data-segmented="health">
+              <div class="seg-pill" id="health-pill"></div>
+              <button class="seg-btn" role="tab" aria-selected="true" data-risk="all">All</button>
+              <button class="seg-btn" role="tab" aria-selected="false" data-risk="high">High</button>
+              <button class="seg-btn" role="tab" aria-selected="false" data-risk="med">Medium</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="spotlight-card">
+          <div class="panel-header">
+            <div class="panel-title"><svg class="icon"><use href="#i-activity"/></svg>Indexed Hotspot Signals</div>
+            <span class="mono" style="font-size:11px;color:var(--muted)" id="health-count-label"></span>
+          </div>
+          <div class="panel-body" id="health-list"></div>
+        </div>
+      </section>
+
+      <!-- 5. EVOLUTION STUDIO -->
+      <section class="view-section" id="view-evolution" data-view="evolution" hidden>
+        <div class="view-head">
+          <div>
+            <div class="view-eyebrow"><svg class="icon" style="width:13px;height:13px"><use href="#i-clock"/></svg>Evolution Studio</div>
+            <h1>Compare branches and trace code over time.</h1>
+            <p>Inspect divergent branch diffs, module milestones, and file revision deltas side-by-side.</p>
+          </div>
+          <div class="view-actions">
+            <div class="segmented" role="tablist" aria-label="Evolution mode" data-segmented="evo">
+              <div class="seg-pill" id="evo-pill"></div>
+              <button class="seg-btn" role="tab" aria-selected="true" data-evo="compare">Branch Compare</button>
+              <button class="seg-btn" role="tab" aria-selected="false" data-evo="module">Module Evolution</button>
+              <button class="seg-btn" role="tab" aria-selected="false" data-evo="timeline">File Timeline</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="spotlight-card">
+          <div class="panel-body" id="evolution-body"></div>
+        </div>
+      </section>
+
+      <!-- 6. LEARNING PATH -->
+      <section class="view-section" id="view-learning" data-view="learning" hidden>
+        <div class="view-head">
+          <div>
+            <div class="view-eyebrow"><svg class="icon" style="width:13px;height:13px"><use href="#i-book"/></svg>Guided Learning Path</div>
+            <h1>Start reading from the architectural spine.</h1>
+            <p>Follow dependency-ordered modules to onboard quickly; track reviewed milestones below.</p>
+          </div>
+          <div class="view-actions">
+            <span class="cap-pill" id="learning-progress-label">0 / 4 completed</span>
+          </div>
+        </div>
+
+        <div style="height:6px;border-radius:999px;background:var(--surface);border:1px solid var(--border);margin-bottom:16px;overflow:hidden">
+          <div id="learning-progress-bar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--teal),var(--accent));transition:width 420ms var(--spring)"></div>
+        </div>
+
+        <div class="learning-list" id="learning-list"></div>
+      </section>
+
+      <!-- 7. ASK REPO (GROUNDED Q&A) -->
+      <section class="view-section" id="view-ask" data-view="ask" hidden>
+        <div class="view-head">
+          <div>
+            <div class="view-eyebrow"><svg class="icon" style="width:13px;height:13px"><use href="#i-spark"/></svg>Ask Your Codebase</div>
+            <h1>Answers grounded in commits, diffs, and modules.</h1>
+            <p>Scoped queries use deterministic fast-path retrieval; repo-wide questions synthesize with the active model.</p>
+          </div>
+          <div class="view-actions">
+            <div class="segmented" role="tablist" aria-label="Q&A Scope" data-segmented="scope">
+              <div class="seg-pill" id="scope-pill"></div>
+              <button class="seg-btn" role="tab" aria-selected="true" data-scope="repo">Repo-wide</button>
+              <button class="seg-btn" role="tab" aria-selected="false" data-scope="commit">Selected Commit</button>
+              <button class="seg-btn" role="tab" aria-selected="false" data-scope="module">Selected Module</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="spotlight-card chat-shell">
+          <div class="panel-header">
+            <div class="panel-title"><svg class="icon"><use href="#i-spark"/></svg>Grounded Thread</div>
+            <div class="filter-bar" id="ask-suggestions"></div>
+          </div>
+          <div class="chat-messages" id="chat-messages"></div>
+          <form class="chat-composer" id="chat-form">
+            <label for="chat-input" class="sr-only">Ask a question about this repository</label>
+            <input class="field" id="chat-input" type="text" style="flex:1;height:40px" placeholder="Ask about architecture, recent merges, or a specific file...">
+            <button class="btn btn-accent" type="submit" style="height:40px"><svg class="icon"><use href="#i-send"/></svg><span>Ask</span></button>
+          </form>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Floating Bottom Dock (VengeanceUI / AnimateUI sliding pill + shared tooltip) -->
+  <div class="dock-wrap">
+    <p class="dock-label" id="dock-hint">Your workspace, one click away</p>
+    <nav class="dock" id="dock" aria-label="Floating workspace navigation">
+      <div class="dock-active-pill" id="dock-pill" aria-hidden="true"></div>
+      <button class="dock-button" data-page="overview" data-tip="Summary & KPIs" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-repo"/></svg><span>Overview</span></button>
+      <button class="dock-button" data-page="history" data-tip="Commit Metro DAG"><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg><span>History</span></button>
+      <button class="dock-button" data-page="dependencies" data-tip="Module Graph"><svg class="icon" aria-hidden="true"><use href="#i-network"/></svg><span>Dependencies</span></button>
+      <button class="dock-button" data-page="health" data-tip="Churn & Risk Hotspots"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span>Code health</span></button>
+      <button class="dock-button" data-page="evolution" data-tip="Branch Diff & Timelines"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Evolution</span></button>
+      <button class="dock-button" data-page="learning" data-tip="Reading Progression"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span>Learning</span></button>
+      <button class="dock-button" data-page="ask" data-tip="Grounded Q&A Assistant"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><span>Ask repo</span></button>
+    </nav>
+  </div>
+</div>
+
+<!-- Shared Floating Tooltip -->
+<div class="dock-tooltip" id="dock-tooltip" role="tooltip"></div>
+
+<!-- Settings Modal Dialog -->
+<div class="modal-backdrop" id="settings-modal" hidden>
+  <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+      <div class="panel-title"><svg class="icon"><use href="#i-sliders"/></svg><h2 id="settings-title" style="font-size:15px">Runtime LLM &amp; Indexing Settings</h2></div>
+      <button class="btn" id="close-settings" type="button" aria-label="Close settings"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="modal-row">
+      <label for="set-provider">LLM Provider</label>
+      <select class="field" id="set-provider">
+        <option value="ollama">Local Ollama (Private)</option>
+        <option value="openai_compatible">OpenAI-Compatible Endpoint</option>
+      </select>
+    </div>
+    <div class="modal-row">
+      <label for="set-model">Model</label>
+      <select class="field" id="set-model">
+        <option value="qwen2.5-coder:3b">qwen2.5-coder:3b (local_ollama_small)</option>
+        <option value="qwen2.5-coder:7b">qwen2.5-coder:7b (balanced)</option>
+        <option value="gpt-4o-mini">gpt-4o-mini (remote OpenAI-compatible)</option>
+      </select>
+    </div>
+    <div class="modal-row" style="flex-direction:row;align-items:center;justify-content:space-between;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--background)">
+      <div>
+        <div style="font-size:12.5px;font-weight:500">Allow Oversized Repositories</div>
+        <div style="font-size:11px;color:var(--muted)">Relax 50 MB / 100 commits-per-branch baseline caps (up to 500 commits)</div>
+      </div>
+      <input type="checkbox" id="set-oversized" style="width:18px;height:18px;accent-color:var(--accent)">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px">
+      <button class="btn" id="cancel-settings" type="button">Cancel</button>
+      <button class="btn btn-accent" id="save-settings" type="button"><svg class="icon"><use href="#i-check"/></svg>Apply Runtime Settings</button>
+    </div>
+  </div>
+</div>
+
+<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const pause = ms => new Promise(resolve => setTimeout(resolve, reducedMotion.matches ? 0 : ms));
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* Realistic Preview Datasets matching verified smoke evaluation metrics */
+const REPOS = {
+  'book-store': {
+    id: 'book-store',
+    owner: 'JosephDoUrden',
+    name: 'Book-Store-Project',
+    defaultBranch: 'main',
+    stats: { commits: 33, merges: 5, branches: 6, modules: 3, files: 39, hotspots: 4 },
+    capNotice: '33 commits · within baseline',
+    summary: 'Full-stack Express & React Book Store CRUD application organized cleanly into server routes, MongoDB/Mongoose book models, and frontend catalog components. Recent CORS merge stabilized cross-origin local requests.',
+    citations: ['backend/index.js:18', 'backend/routes/booksRoute.js:12', 'frontend/src/App.jsx:1'],
+    branches: ['all', 'main', 'CORS', 'feat/catalog-modal'],
+    commits: [
+      { sha: '9f3c2a1', branch: 'main', lane: 0, type: 'merge', author: 'JosephDoUrden', time: '2h ago', title: 'Merge pull request #12 from CORS middleware fix', files: ['backend/index.js', 'backend/package.json'], delta: '+14 / -4', explanation: 'Enabled permissive localhost CORS origin handling on Express app initialization so Vite frontend dev requests pass preflight cleanly.', citations: ['backend/index.js:21-29'] },
+      { sha: '4a8e11b', branch: 'CORS', lane: 1, type: 'fix', author: 'JosephDoUrden', time: '5h ago', title: 'Configure explicit CORS headers for PUT/DELETE', files: ['backend/index.js'], delta: '+9 / -2', explanation: 'Restricted methods and headers on cors() middleware before merging back into main.', citations: ['backend/index.js:24'] },
+      { sha: 'c20d7e4', branch: 'feat/catalog-modal', lane: 1, type: 'feat', author: 'JosephDoUrden', time: '1d ago', title: 'Add BookModal quick preview and delete confirm UI', files: ['frontend/src/components/home/BookModal.jsx', 'frontend/src/components/home/BookSingleCard.jsx'], delta: '+86 / -12', explanation: 'Added modal overlay triggered from BookSingleCard inspect button, separating detail display from dedicated ShowBook route.', citations: ['frontend/src/components/home/BookModal.jsx:1-64'] },
+      { sha: '71b4c09', branch: 'main', lane: 0, type: 'feat', author: 'JosephDoUrden', time: '3d ago', title: 'Implement REST CRUD routes for /books', files: ['backend/routes/booksRoute.js', 'backend/models/bookModel.js'], delta: '+112 / -6', explanation: 'Extracted /books POST, GET, PUT, and DELETE handlers into booksRoute.js with Mongoose validation.', citations: ['backend/routes/booksRoute.js:1-78'] },
+      { sha: '08a3f9c', branch: 'main', lane: 0, type: 'init', author: 'JosephDoUrden', time: '5d ago', title: 'Initialize MERN workspace structure and config', files: ['backend/config.js', 'frontend/package.json'], delta: '+42 / -0', explanation: 'Established dual backend/frontend folders and database connection entry point.', citations: ['backend/config.js:1-10'] }
+    ],
+    nodes: [
+      { id: 'backend/routes', label: 'backend/routes', x: 36, y: 156, files: 4, imports: ['backend/models'], summary: 'HTTP REST endpoints validating incoming payloads and delegating persistence to Mongoose models.' },
+      { id: 'backend/models', label: 'backend/models', x: 252, y: 58, files: 3, imports: ['backend/config'], summary: 'Mongoose Book schema defining required title, author, and publishYear constraints.' },
+      { id: 'frontend/pages', label: 'frontend/pages', x: 252, y: 252, files: 8, imports: ['frontend/components'], summary: 'Route-level React views (Home, CreateBooks, EditBook, DeleteBook, ShowBook).' },
+      { id: 'frontend/components', label: 'frontend/components', x: 468, y: 156, files: 11, imports: ['backend/routes'], summary: 'Reusable catalog cards, table views, BackButton, Spinner, and BookModal.' }
+    ],
+    edges: [
+      ['backend/routes', 'backend/models'],
+      ['frontend/pages', 'frontend/components'],
+      ['frontend/components', 'backend/routes']
+    ],
+    topNodes: [
+      { id: 'frontend', label: 'frontend', x: 64, y: 156, files: 19, imports: ['backend'], summary: 'Vite + React client layer rendering Book Catalog, Modals, and CRUD views.' },
+      { id: 'backend', label: 'backend', x: 268, y: 156, files: 7, imports: ['config'], summary: 'Express REST server handling /books CRUD routes and validation.' },
+      { id: 'config', label: 'config & db', x: 468, y: 156, files: 3, imports: [], summary: 'MongoDB URI, Mongoose schemas, and port initialization settings.' }
+    ],
+    topEdges: [
+      ['frontend', 'backend'],
+      ['backend', 'config']
+    ],
+    health: [
+      { file: 'backend/routes/booksRoute.js', risk: 'high', churn: 92, authors: 2, score: 88, note: 'Highest commit frequency; couples validation and status mapping in route handlers.' },
+      { file: 'frontend/src/pages/Home.jsx', risk: 'med', churn: 64, authors: 1, score: 66, note: 'Single maintainer concentration; toggles between table and card subtrees.' },
+      { file: 'backend/index.js', risk: 'med', churn: 58, authors: 2, score: 54, note: 'Entry point touched repeatedly for CORS and MongoDB startup.' },
+      { file: 'frontend/src/components/home/BookModal.jsx', risk: 'low', churn: 32, authors: 1, score: 28, note: 'Self-contained presentational modal with low coupling.' }
+    ],
+    compare: { base: 'main', target: 'CORS', ahead: 2, behind: 0, filesChanged: 2, note: 'Isolates Express cors() origin/methods update without touching frontend bundle.' },
+    learning: [
+      { title: '1. Server Boot & Database Config', module: 'backend/index.js', sha: '9f3c2a1', time: '5 min', summary: 'Start here to see Express initialization, CORS middleware, and MongoDB connection wiring.' },
+      { title: '2. Data Schema & CRUD Endpoints', module: 'backend/routes', sha: '71b4c09', time: '8 min', summary: 'Inspect bookModel.js constraints and how booksRoute.js serves REST operations.' },
+      { title: '3. Frontend Catalog & Views', module: 'frontend/pages', sha: 'c20d7e4', time: '10 min', summary: 'Follow Home.jsx into BooksCard and BookModal for client-side state and API calls.' },
+      { title: '4. Cross-Origin Polish (CORS)', module: 'CORS branch', sha: '4a8e11b', time: '4 min', summary: 'Review why method/header whitelisting fixed local development mutations.' }
+    ]
+  },
+  'jstack': {
+    id: 'jstack',
+    owner: 'upstash',
+    name: 'jstack',
+    defaultBranch: 'main',
+    stats: { commits: 102, merges: 12, branches: 6, modules: 8, files: 205, hotspots: 9 },
+    capNotice: '102 commits · within 500 cap',
+    summary: 'Type-safe Next.js + Hono RPC framework with end-to-end typed client routers, Edge/Cloudflare runtime compatibility, and SuperJSON serialization across packages/cli and core router.',
+    citations: ['packages/jstack/src/server/router.ts:1', 'packages/jstack/src/client/index.ts:15', 'packages/cli/src/index.ts:1'],
+    branches: ['all', 'main', 'feat-bind-client-router-routes'],
+    commits: [
+      { sha: 'e74a91d', branch: 'main', lane: 0, type: 'merge', author: 'joschan21', time: '4h ago', title: 'Merge feat-bind-client-router-routes into main', files: ['packages/jstack/src/client/index.ts', 'packages/jstack/src/server/router.ts'], delta: '+64 / -19', explanation: 'Preserved strict nested route inference when binding Hono sub-routers to the typed Proxy client.', citations: ['packages/jstack/src/client/index.ts:44-89'] },
+      { sha: 'b18f302', branch: 'feat-bind-client-router-routes', lane: 1, type: 'feat', author: 'joschan21', time: '1d ago', title: 'Infer nested procedure input types on bound client proxy', files: ['packages/jstack/src/server/types.ts', 'packages/jstack/src/client/index.ts'], delta: '+95 / -28', explanation: 'Refactored InferRouterOutputs mapped conditional types to prevent TypeScript instantiation depth errors.', citations: ['packages/jstack/src/server/types.ts:19'] },
+      { sha: '83dc45a', branch: 'main', lane: 0, type: 'feat', author: 'fahreddinoz', time: '3d ago', title: 'Support Upstash Redis rate-limiter middleware', files: ['packages/jstack/src/server/middleware.ts'], delta: '+71 / -5', explanation: 'Added composable middleware context injection cleanly typed downstream of procedure handlers.', citations: ['packages/jstack/src/server/middleware.ts:1-60'] },
+      { sha: '29a0fe1', branch: 'main', lane: 0, type: 'fix', author: 'joschan21', time: '6d ago', title: 'Handle SuperJSON date serialization in GET query params', files: ['packages/jstack/src/shared/superjson.ts'], delta: '+24 / -11', explanation: 'Ensured query string parameters decode symmetrically with POST body payloads.', citations: ['packages/jstack/src/shared/superjson.ts:12'] }
+    ],
+    nodes: [
+      { id: 'server/router', label: 'server/router', x: 40, y: 68, files: 18, imports: ['server/types', 'shared/superjson'], summary: 'Core JStack router and procedure builder wrapping Hono with end-to-end input/output typing.' },
+      { id: 'client/proxy', label: 'client/proxy', x: 256, y: 68, files: 12, imports: ['server/types', 'shared/superjson'], summary: 'Typed HTTP client proxy projecting server procedure signatures cleanly to browser callers.' },
+      { id: 'server/types', label: 'server/types', x: 148, y: 244, files: 9, imports: [], summary: 'Type-level router inference helpers and context generics.' },
+      { id: 'shared/superjson', label: 'shared/superjson', x: 468, y: 156, files: 6, imports: [], summary: 'Cross-boundary serializer preserving Dates, Maps, and Sets across client and edge runtime.' }
+    ],
+    edges: [
+      ['server/router', 'server/types'],
+      ['client/proxy', 'server/types'],
+      ['client/proxy', 'shared/superjson'],
+      ['server/router', 'shared/superjson']
+    ],
+    topNodes: [
+      { id: 'packages/client', label: 'packages/client', x: 54, y: 156, files: 24, imports: ['packages/server', 'packages/shared'], summary: 'Client RPC proxy & React Query integration hooks.' },
+      { id: 'packages/server', label: 'packages/server', x: 262, y: 74, files: 46, imports: ['packages/shared'], summary: 'Hono-backed router, Upstash middleware, and edge runtime handlers.' },
+      { id: 'packages/shared', label: 'packages/shared', x: 468, y: 196, files: 18, imports: [], summary: 'Shared SuperJSON codecs and inference primitives.' }
+    ],
+    topEdges: [
+      ['packages/client', 'packages/server'],
+      ['packages/client', 'packages/shared'],
+      ['packages/server', 'packages/shared']
+    ],
+    health: [
+      { file: 'packages/jstack/src/client/index.ts', risk: 'high', churn: 94, authors: 3, score: 91, note: 'Core proxy dispatch touched by almost every routing and inference enhancement.' },
+      { file: 'packages/jstack/src/server/router.ts', risk: 'high', churn: 87, authors: 3, score: 82, note: 'Central router composition hotspot; tightly coupled with middleware generics.' },
+      { file: 'packages/jstack/src/server/types.ts', risk: 'med', churn: 62, authors: 2, score: 61, note: 'Heavy conditional type definitions requiring careful regression checks.' },
+      { file: 'packages/jstack/src/shared/superjson.ts', risk: 'low', churn: 29, authors: 2, score: 26, note: 'Stable serialization utility with high test coverage.' }
+    ],
+    compare: { base: 'main', target: 'feat-bind-client-router-routes', ahead: 4, behind: 1, filesChanged: 5, note: 'Adds sub-router binding with full TypeScript client proxy inference.' },
+    learning: [
+      { title: '1. Type Inference Spine', module: 'server/types', sha: 'b18f302', time: '7 min', summary: 'See how procedure generics encode input/output types without codegen.' },
+      { title: '2. Server Router & Middleware', module: 'server/router', sha: '83dc45a', time: '9 min', summary: 'Follow middleware chaining into Hono request handlers.' },
+      { title: '3. Typed Proxy Client', module: 'client/proxy', sha: 'e74a91d', time: '8 min', summary: 'Inspect how nested property access maps to RPC fetch calls.' },
+      { title: '4. Wire Serialization', module: 'shared/superjson', sha: '29a0fe1', time: '5 min', summary: 'Understand SuperJSON query & payload decoding consistency.' }
+    ]
+  }
+};
+
+const VIEW_ORDER = ['overview', 'history', 'dependencies', 'health', 'evolution', 'learning', 'ask'];
+const state = {
+  repoKey: 'book-store',
+  activePage: 'overview',
+  submitting: false,
+  returning: false,
+  navSeq: 0,
+  selectedSha: null,
+  selectedModule: null,
+  depGranularity: 'submodule',
+  healthRisk: 'all',
+  evoMode: 'compare',
+  askScope: 'repo',
+  learned: new Set(),
+  provider: 'ollama',
+  model: 'qwen2.5-coder:3b',
+  allowOversized: false,
+  chats: {}
+};
+
+function currentRepo() { return REPOS[state.repoKey]; }
+
+/* Cursor spotlight tracking for VengeanceUI-style cards */
+document.addEventListener('pointermove', e => {
+  const card = e.target.closest('.spotlight-card');
+  if (!card) return;
+  const r = card.getBoundingClientRect();
+  card.style.setProperty('--mx', `${e.clientX - r.left}px`);
+  card.style.setProperty('--my', `${e.clientY - r.top}px`);
+}, { passive: true });
+
+/* Ambient background video sync (preserved cleanly from design-preview/index.html) */
+const backgroundVideo = $('history-video');
+const connection = navigator.connection;
+let backgroundPaused = false;
+let playbackAttempt = 0;
+backgroundVideo.muted = true;
+backgroundVideo.defaultMuted = true;
+
+function backgroundAllowed() {
+  return !reducedMotion.matches && !connection?.saveData && !document.hidden && !$('welcome').hidden && !state.submitting && !backgroundPaused;
+}
+function updateMotionControl(playing) {
+  $('motion-control').hidden = reducedMotion.matches || Boolean(connection?.saveData);
+  const action = playing ? 'Pause' : 'Play';
+  $('motion-control').setAttribute('aria-label', `${action} background video`);
+  $('motion-label').textContent = `${action} background`;
+  $('motion-icon').setAttribute('href', playing ? '#i-pause' : '#i-play');
+}
+async function syncBackground() {
+  const attempt = ++playbackAttempt;
+  $('ambient').classList.toggle('still', reducedMotion.matches || Boolean(connection?.saveData));
+  if (!backgroundAllowed()) { backgroundVideo.pause(); updateMotionControl(false); return; }
+  if (!backgroundVideo.getAttribute('src')) backgroundVideo.src = backgroundVideo.dataset.src;
+  try {
+    await backgroundVideo.play();
+    if (attempt !== playbackAttempt) return;
+    if (!backgroundAllowed()) { backgroundVideo.pause(); updateMotionControl(false); return; }
+    updateMotionControl(true);
+  } catch { if (attempt === playbackAttempt) updateMotionControl(false); }
+}
+backgroundVideo.addEventListener('playing', () => { if (!backgroundAllowed()) { backgroundVideo.pause(); return; } $('ambient').classList.add('has-frame'); updateMotionControl(true); });
+backgroundVideo.addEventListener('error', () => { $('ambient').classList.remove('has-frame'); updateMotionControl(false); });
+$('motion-control').addEventListener('click', () => { backgroundPaused = !backgroundVideo.paused; void syncBackground(); });
+reducedMotion.addEventListener('change', () => { void syncBackground(); });
+connection?.addEventListener('change', () => { void syncBackground(); });
+document.addEventListener('visibilitychange', () => { void syncBackground(); });
+
+/* URL parser matching LandingPage / original preview */
+function parseRepository(raw) {
+  const value = raw.trim();
+  if (!value) throw new Error('Paste a public GitHub repository link or click a quick sample below.');
+  let url;
+  try { url = new URL(/^(www\.)?github\.com\//i.test(value) ? 'https://' + value : value); }
+  catch { throw new Error('Use a link like https://github.com/owner/repository.'); }
+  if (url.protocol !== 'https:' || !['github.com', 'www.github.com'].includes(url.hostname.toLowerCase())) {
+    throw new Error('Please use a public https://github.com/owner/repository link.');
+  }
+  const parts = url.pathname.replace(/\/+$/, '').split('/').slice(1);
+  const [owner, origName] = parts;
+  const name = origName?.replace(/\.git$/, '');
+  if (!owner || !name) throw new Error('Include both owner and repository name.');
+  return { owner, name };
+}
+
+function setFormError(msg) {
+  const status = $('form-status');
+  status.textContent = msg;
+  status.classList.add('error');
+  $('input-shell').classList.add('invalid');
+  $('repo-url').setAttribute('aria-invalid', 'true');
+  $('repo-url').focus();
+}
+function clearError() {
+  const status = $('form-status');
+  status.textContent = '';
+  status.classList.remove('error');
+  $('input-shell').classList.remove('invalid');
+  $('repo-url').removeAttribute('aria-invalid');
+}
+
+/* Segmented Sliding Pill Measurement (AnimateUI pattern) */
+function positionSegmentedPill(groupName) {
+  const wrap = document.querySelector(`[data-segmented="${groupName}"]`);
+  if (!wrap) return;
+  const pill = wrap.querySelector('.seg-pill');
+  const active = wrap.querySelector('[aria-selected="true"]');
+  if (!pill || !active) return;
+  pill.style.width = `${active.offsetWidth}px`;
+  pill.style.transform = `translateX(${active.offsetLeft - 3}px)`;
+}
+
+function positionDockPill() {
+  const dock = $('dock');
+  const pill = $('dock-pill');
+  const active = dock.querySelector('[aria-current="page"]');
+  if (!active || !pill) return;
+  pill.style.width = `${active.offsetWidth}px`;
+  pill.style.transform = `translateX(${active.offsetLeft - 6}px)`;
+}
+
+function updateDockHint() {
+  const dock = $('dock');
+  $('dock-hint').textContent = dock.scrollWidth > dock.clientWidth + 2 ? 'Swipe the dock to explore all views' : 'Your workspace, one click away';
+}
+
+/* Data Initialization & View Renderers */
+function loadRepo(key, customLabel = null) {
+  state.repoKey = key;
+  const repo = currentRepo();
+  state.selectedSha = repo.commits[0].sha;
+  state.selectedModule = repo.nodes[0].id;
+  $('repo-switcher').value = key;
+  $('cap-pill').textContent = customLabel || repo.capNotice;
+  $('branch-filter').innerHTML = repo.branches.map(b => `<option value="${b}">${b === 'all' ? 'All branches' : b}</option>`).join('');
+  if (!state.chats[key]) {
+    state.chats[key] = [
+      { role: 'assistant', mode: `llm · ${state.model}`, text: `Ready to explore **${repo.owner}/${repo.name}**. Ask about a commit, module dependency edge, or hotspot below.`, citations: repo.citations }
+    ];
+  }
+  renderOverview();
+  renderHistory();
+  renderDependencies();
+  renderHealth();
+  renderEvolution();
+  renderLearning();
+  renderAsk();
+}
+
+function drawMetroSvg(svgEl, listEl, commits, selectedSha) {
+  if (!svgEl || !listEl) return;
+  const rows = [...listEl.querySelectorAll('.commit-row')];
+  if (!rows.length) { svgEl.innerHTML = ''; return; }
+  const ys = rows.map(r => r.offsetTop + r.offsetHeight / 2);
+  const laneX = lane => (lane ? 38 : 16);
+  const paths = [];
+  const mainIdxs = commits.map((c, i) => ((c.lane || 0) === 0 ? i : -1)).filter(i => i >= 0);
+  if (mainIdxs.length >= 2) {
+    paths.push(`<path class="metro-rail" stroke="rgba(102, 252, 241, 0.36)" d="M ${laneX(0)} ${ys[mainIdxs[0]]} L ${laneX(0)} ${ys[mainIdxs[mainIdxs.length - 1]]}"/>`);
+  }
+  commits.forEach((c, i) => {
+    if ((c.lane || 0) === 1) {
+      const topMain = Math.max(0, i - 1);
+      const nextSame = commits.findIndex((x, j) => j > i && (x.lane || 0) === 1);
+      const botMain = commits.findIndex((x, j) => j > i && (x.lane || 0) === 0);
+      const x0 = laneX(0), x1 = laneX(1), y = ys[i];
+      if (i > 0 && (commits[i - 1].lane || 0) === 0) {
+        const yUp = ys[topMain];
+        paths.push(`<path class="metro-rail" stroke="rgba(251, 191, 36, 0.48)" d="M ${x0} ${yUp} C ${x0} ${(yUp + y) / 2}, ${x1} ${(yUp + y) / 2}, ${x1} ${y}"/>`);
+      }
+      if (nextSame === i + 1) {
+        paths.push(`<path class="metro-rail" stroke="rgba(251, 191, 36, 0.48)" d="M ${x1} ${y} L ${x1} ${ys[nextSame]}"/>`);
+      } else if (botMain > i) {
+        const yDn = ys[botMain];
+        paths.push(`<path class="metro-rail" stroke="rgba(251, 191, 36, 0.48)" d="M ${x1} ${y} C ${x1} ${(y + yDn) / 2}, ${x0} ${(y + yDn) / 2}, ${x0} ${yDn}"/>`);
+      }
+    }
+  });
+  const nodes = commits.map((c, i) => {
+    const cx = laneX(c.lane || 0), cy = ys[i];
+    const active = selectedSha && c.sha === selectedSha;
+    const color = c.type === 'merge' ? '#FBBF24' : (c.lane ? '#45A29E' : '#66FCF1');
+    if (c.type === 'merge') {
+      return `<rect class="metro-node-ring" x="${cx - 6}" y="${cy - 6}" width="12" height="12" rx="2.5" transform="rotate(45 ${cx} ${cy})" fill="${active ? color : '#0B0C10'}" stroke="${color}" stroke-width="${active ? 2.5 : 2}"/>`;
+    }
+    return `<circle class="metro-node-ring" cx="${cx}" cy="${cy}" r="${active ? 6.5 : 5.5}" fill="${active ? color : '#0B0C10'}" stroke="${color}" stroke-width="${active ? 2.5 : 2}"/>`;
+  });
+  svgEl.innerHTML = paths.join('') + nodes.join('');
+}
+
+function renderOverview() {
+  const r = currentRepo();
+  const cards = [
+    { label: 'Indexed Commits', val: r.stats.commits, meta: `${r.stats.merges} merge commits`, icon: 'i-branch' },
+    { label: 'Active Branches', val: r.stats.branches, meta: `default: ${r.defaultBranch}`, icon: 'i-clock' },
+    { label: 'Modules Mapped', val: r.stats.modules, meta: `${r.stats.files} tracked files`, icon: 'i-network' },
+    { label: 'Risk Hotspots', val: r.stats.hotspots, meta: 'churn & ownership alerts', icon: 'i-activity' }
+  ];
+  $('overview-bento').innerHTML = cards.map((c, idx) => `
+    <div class="spotlight-card kpi-card" style="animation: arrive 340ms var(--ease) ${idx * 45}ms backwards">
+      <div class="kpi-top"><span>${c.label}</span><svg class="icon"><use href="#${c.icon}"/></svg></div>
+      <div class="kpi-value">${c.val}</div>
+      <div class="kpi-meta">${c.meta}</div>
+    </div>
+  `).join('');
+
+  const topCommits = r.commits.slice(0, 3);
+  $('overview-commits').innerHTML = topCommits.map(c => `
+    <button type="button" class="commit-row ${c.type === 'merge' ? 'merge' : ''}" data-open-sha="${c.sha}">
+      <div class="commit-info">
+        <div class="commit-msg">${c.title}</div>
+        <div class="commit-sub"><span class="sha-chip">${c.sha}</span><span class="branch-chip">${c.branch}</span><span>${c.time}</span></div>
+      </div>
+      <span class="mono" style="font-size:11px;color:var(--muted)">${c.delta}</span>
+    </button>
+  `).join('');
+  requestAnimationFrame(() => drawMetroSvg($('overview-metro-svg'), $('overview-commits'), topCommits, null));
+
+  $('overview-ai-body').innerHTML = `
+    <p class="ai-text">${r.summary}</p>
+    <div class="citation-row">${r.citations.map(cit => `<button type="button" class="cite-btn" data-jump="history">${cit}</button>`).join('')}</div>
+  `;
+}
+
+function renderHistory() {
+  const r = currentRepo();
+  const branch = $('branch-filter').value || 'all';
+  const q = $('commit-search').value.trim().toLowerCase();
+  const filtered = r.commits.filter(c =>
+    (branch === 'all' || c.branch === branch) &&
+    (!q || c.title.toLowerCase().includes(q) || c.sha.toLowerCase().includes(q) || c.author.toLowerCase().includes(q))
+  );
+  $('dag-count-label').textContent = `${filtered.length} visible commits`;
+  $('dag-branch-label').textContent = branch === 'all' ? 'all branches' : branch;
+
+  $('history-commits').innerHTML = filtered.length ? filtered.map(c => `
+    <button type="button" class="commit-row ${c.type === 'merge' ? 'merge' : ''} ${c.sha === state.selectedSha ? 'active' : ''}" data-select-sha="${c.sha}">
+      <div class="commit-info">
+        <div class="commit-msg">${c.title}</div>
+        <div class="commit-sub"><span class="sha-chip">${c.sha}</span><span class="branch-chip">${c.branch}</span><span>${c.author} · ${c.time}</span></div>
+      </div>
+      <span class="tag-chip mono">${c.delta}</span>
+    </button>
+  `).join('') : `<p style="color:var(--muted);font-size:13px">No commits match this branch/filter.</p>`;
+  requestAnimationFrame(() => drawMetroSvg($('history-metro-svg'), $('history-commits'), filtered, state.selectedSha));
+
+  const sel = r.commits.find(c => c.sha === state.selectedSha) || r.commits[0];
+  state.selectedSha = sel.sha;
+  $('commit-inspector-body').innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <span class="sha-chip">${sel.sha}</span>
+      <span class="branch-chip">${sel.branch}</span>
+      <span style="font-size:11px;color:var(--muted)">${sel.author} · ${sel.time}</span>
+    </div>
+    <h3 style="font-size:15px;font-weight:550;line-height:1.45">${sel.title}</h3>
+    <div class="file-chips">${sel.files.map(f => `<span class="file-chip">${f}</span>`).join('')}</div>
+    <div class="ai-box" id="commit-ai-box">
+      <div class="ai-head"><span>Grounded Explanation</span><span class="mono">${state.provider} · ${state.model}</span></div>
+      <p class="ai-text">${sel.explanation}</p>
+      <div class="citation-row">${sel.citations.map(c => `<span class="cite-btn">${c}</span>`).join('')}</div>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+      <button class="btn btn-accent" type="button" id="re-explain-commit"><svg class="icon"><use href="#i-spark"/></svg>Regenerate Explanation</button>
+      <button class="btn" type="button" id="ask-this-commit"><svg class="icon"><use href="#i-send"/></svg>Ask About Commit</button>
+    </div>
+  `;
+}
+
+function renderDependencies() {
+  const r = currentRepo();
+  const visibleNodes = state.depGranularity === 'top_level' ? r.topNodes : r.nodes;
+  const visibleEdges = state.depGranularity === 'top_level' ? r.topEdges : r.edges;
+  const sel = visibleNodes.find(n => n.id === state.selectedModule) || visibleNodes[0];
+  state.selectedModule = sel.id;
+  $('dep-stats-label').textContent = `${visibleNodes.length} modules · ${visibleEdges.length} edges (${state.depGranularity})`;
+
+  const defs = `
+    <defs>
+      <marker id="dep-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 1 1 L 9 5 L 1 9 z" fill="rgba(148,163,184,0.45)"/>
+      </marker>
+      <marker id="dep-arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 1 1 L 9 5 L 1 9 z" fill="#66FCF1"/>
+      </marker>
+    </defs>
+  `;
+
+  const w = 176, h = 58;
+  const edgeSvg = visibleEdges.map(([from, to]) => {
+    const a = visibleNodes.find(n => n.id === from);
+    const b = visibleNodes.find(n => n.id === to);
+    const active = sel.id === from || sel.id === to;
+    const x1 = a.x + w / 2, y1 = a.y + h / 2;
+    const x2 = b.x + w / 2, y2 = b.y + h / 2;
+    const dx = x2 - x1, dy = y2 - y1;
+    const dist = Math.hypot(dx, dy) || 1;
+    const ux = dx / dist, uy = dy / dist;
+    const sx = x1 + ux * (w * 0.48), sy = y1 + uy * (h * 0.48);
+    const ex = x2 - ux * (w * 0.52), ey = y2 - uy * (h * 0.52);
+    const cx = (sx + ex) / 2 - uy * 26;
+    const cy = (sy + ey) / 2 + ux * 26;
+    return `<path class="dep-edge ${active ? 'active' : ''}" marker-end="url(#${active ? 'dep-arrow-active' : 'dep-arrow'})" d="M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}"/>`;
+  }).join('');
+
+  const nodeSvg = visibleNodes.map(n => `
+    <g class="dep-node ${n.id === sel.id ? 'selected' : ''}" data-select-mod="${n.id}" transform="translate(${n.x}, ${n.y})">
+      <g class="dep-node-card">
+        <rect width="${w}" height="${h}"/>
+        <circle class="dep-node-badge" cx="14" cy="20" r="3.5" fill="${n.id === sel.id ? '#66FCF1' : '#45A29E'}"/>
+        <text x="24" y="24" fill="#E2E8F0" font-size="11.5" font-weight="600" font-family="JetBrains Mono, monospace">${n.label}</text>
+        <text x="14" y="42" fill="#94A3B8" font-size="10.5">${n.files} files · ${n.imports.length} ${n.imports.length === 1 ? 'dep' : 'deps'}</text>
+      </g>
+    </g>
+  `).join('');
+
+  $('dep-svg').innerHTML = defs + edgeSvg + nodeSvg;
+  $('module-inspector-body').innerHTML = `
+    <span class="sha-chip">${sel.label}</span>
+    <p class="ai-text" style="margin-top:12px">${sel.summary}</p>
+    <div style="margin-top:14px;font-size:11.5px;color:var(--muted)">Direct dependencies:</div>
+    <div class="file-chips">${sel.imports.length ? sel.imports.map(i => `<span class="file-chip">${i}</span>`).join('') : '<span class="file-chip">leaf module (0 deps)</span>'}</div>
+    <div style="display:flex;gap:8px;margin-top:16px">
+      <button class="btn btn-accent" type="button" id="ask-this-module"><svg class="icon"><use href="#i-spark"/></svg>Ask About Module</button>
+    </div>
+  `;
+}
+
+function renderHealth() {
+  const r = currentRepo();
+  const rows = r.health.filter(h => state.healthRisk === 'all' || h.risk === state.healthRisk);
+  $('health-count-label').textContent = `${rows.length} hotspot files shown`;
+  $('health-list').innerHTML = rows.map((h, i) => `
+    <div class="health-row ${i === 0 ? 'open' : ''}">
+      <button type="button" class="health-trigger" aria-expanded="${i === 0 ? 'true' : 'false'}">
+        <span class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${h.file}</span>
+        <div class="health-bar-track health-hide-sm"><div class="health-bar-fill" style="width:${h.churn}%"></div></div>
+        <span class="tag-chip ${h.risk}">${h.risk.toUpperCase()}</span>
+        <span class="mono health-hide-sm" style="font-size:11px;color:var(--muted)">score ${h.score}</span>
+        <svg class="icon"><use href="#i-chevron"/></svg>
+      </button>
+      <div class="accordion-body"><div class="accordion-inner"><div class="accordion-content">
+        <span>${h.note} (${h.authors} contributor${h.authors > 1 ? 's' : ''})</span>
+        <button class="btn" type="button" data-jump="history">Trace Commits</button>
+      </div></div></div>
+    </div>
+  `).join('');
+}
+
+function renderEvolution() {
+  const r = currentRepo();
+  const body = $('evolution-body');
+  if (state.evoMode === 'compare') {
+    body.innerHTML = `
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="branch-chip">${r.compare.base}</span>
+          <span style="color:var(--muted)">→</span>
+          <span class="branch-chip" style="color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent)">${r.compare.target}</span>
+          <span class="mono" style="font-size:11px;color:var(--muted)">+${r.compare.ahead} ahead / -${r.compare.behind} behind · ${r.compare.filesChanged} files</span>
+        </div>
+        <button class="btn btn-accent" type="button" id="evo-explain-btn"><svg class="icon"><use href="#i-spark"/></svg>Summarize Branch Diff</button>
+      </div>
+      <div class="ai-box" id="evo-ai-output">
+        <div class="ai-head"><span>Range Synthesis (${r.compare.base}..${r.compare.target})</span><span class="mono">grounded · llm</span></div>
+        <p class="ai-text">${r.compare.note}</p>
+      </div>
+    `;
+  } else if (state.evoMode === 'module') {
+    body.innerHTML = `
+      <div class="panel-title" style="margin-bottom:14px"><svg class="icon"><use href="#i-clock"/></svg>Chronological Module Milestones (${r.nodes[0].label})</div>
+      <div class="commit-list">${r.commits.slice(0, 3).map(c => `
+        <div class="commit-row"><span class="metro-node"><span class="metro-line"></span><span class="metro-dot"></span></span>
+        <div class="commit-info"><div class="commit-msg">${c.title}</div><div class="commit-sub"><span class="sha-chip">${c.sha}</span><span>${c.time}</span></div></div>
+        <span class="mono" style="font-size:11px;color:var(--accent)">${c.delta}</span></div>
+      `).join('')}</div>
+    `;
+  } else {
+    const f = r.health[0];
+    body.innerHTML = `
+      <div class="panel-title" style="margin-bottom:14px"><svg class="icon"><use href="#i-repo"/></svg>File Timeline: <span class="mono" style="color:var(--accent)">${f.file}</span></div>
+      <div class="commit-list">${r.commits.slice(0, 3).map((c, idx) => `
+        <div class="commit-row"><span class="metro-node"><span class="metro-line"></span><span class="metro-dot"></span></span>
+        <div class="commit-info"><div class="commit-msg">Revision #${3 - idx} · ${c.title}</div><div class="commit-sub"><span class="sha-chip">${c.sha}</span><span>${c.author}</span></div></div>
+        <span class="tag-chip low mono">${c.delta}</span></div>
+      `).join('')}</div>
+    `;
+  }
+}
+
+function renderLearning() {
+  const r = currentRepo();
+  let doneCount = 0;
+  $('learning-list').innerHTML = r.learning.map((step, idx) => {
+    const k = `${r.id}:${idx}`;
+    const done = state.learned.has(k);
+    if (done) doneCount++;
+    return `
+      <article class="spotlight-card step-card ${done ? 'done' : ''}">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
+            <span class="step-num">${done ? '✓' : idx + 1}</span>
+            <span class="mono" style="font-size:11px;color:var(--muted)">${step.time} read · ${step.module}</span>
+          </div>
+          <h3 style="font-size:15px;font-weight:550;margin-bottom:8px">${step.title}</h3>
+          <p style="font-size:12.5px;line-height:1.65;color:var(--muted)">${step.summary}</p>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:12px;border-top:1px solid var(--border)">
+          <button class="btn" type="button" data-open-sha="${step.sha}">Open ${step.sha}</button>
+          <button class="btn ${done ? 'btn-accent' : ''}" type="button" data-toggle-step="${k}">${done ? 'Reviewed' : 'Mark Reviewed'}</button>
+        </div>
+      </article>
+    `;
+  }).join('');
+  const pct = Math.round((doneCount / r.learning.length) * 100);
+  $('learning-progress-label').textContent = `${doneCount} / ${r.learning.length} completed`;
+  $('learning-progress-bar').style.width = `${pct}%`;
+}
+
+function renderAsk() {
+  const r = currentRepo();
+  const thread = state.chats[r.id] || [];
+  const prompts = [
+    `What changed in ${r.commits[0].branch}?`,
+    `Explain ${r.nodes[0].label} role`,
+    `Top code health risk?`
+  ];
+  $('ask-suggestions').innerHTML = prompts.map(p => `<button class="sample-pill" type="button" data-prompt="${p}" style="padding:4px 10px;font-size:11px">${p}</button>`).join('');
+  $('chat-messages').innerHTML = thread.map(m => `
+    <div class="msg ${m.role}">
+      <div class="msg-meta"><span>${m.role === 'user' ? 'You' : 'GitWorld Grounded AI'}</span>${m.mode ? `<span class="tag-chip mono">${m.mode}</span>` : ''}</div>
+      <div>${esc(m.text)}</div>
+      ${m.citations ? `<div class="citation-row">${m.citations.map(c => `<button class="cite-btn" type="button" data-jump="history">${c}</button>`).join('')}</div>` : ''}
+    </div>
+  `).join('');
+  $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
+}
+
+/* Workspace Transitions & Navigation */
+async function openWorkspace(repoKey, customName = null) {
+  state.submitting = true;
+  void syncBackground();
+  loadRepo(repoKey, customName ? `Preview · ${customName}` : null);
+  setActivePage('overview', true);
+  $('form-status').textContent = 'Opening interactive workspace preview...';
+  $('repo-url').disabled = true;
+  $('submit').disabled = true;
+
+  const surface = $('transition-surface');
+  if (!reducedMotion.matches) {
+    const rect = $('input-shell').getBoundingClientRect();
+    surface.style.setProperty('--x', `${rect.left}px`);
+    surface.style.setProperty('--y', `${rect.top}px`);
+    surface.style.setProperty('--sx', String(rect.width / innerWidth));
+    surface.style.setProperty('--sy', String(rect.height / innerHeight));
+    surface.hidden = false;
+    surface.classList.remove('expanded', 'finished');
+    void surface.offsetWidth;
+    $('welcome').classList.add('leaving');
+    await nextFrame();
+    surface.classList.add('expanded');
+    await pause(410);
+  }
+  $('welcome').hidden = true;
+  $('welcome').classList.remove('leaving');
+  $('workspace').hidden = false;
+  $('workspace').classList.add('arriving');
+  $('skip').href = '#page-title';
+  $('skip').textContent = 'Skip to workspace';
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  surface.classList.add('finished');
+  await pause(160);
+  surface.hidden = true;
+  $('repo-url').disabled = false;
+  $('submit').disabled = false;
+  state.submitting = false;
+  positionDockPill();
+  updateDockHint();
+  startBgAnimation();
+  $('announcer').textContent = 'Workspace preview opened.';
+}
+
+function setActivePage(page, instant = false) {
+  state.activePage = page;
+  document.querySelectorAll('.view-section').forEach(sec => { sec.hidden = sec.dataset.view !== page; });
+  document.querySelectorAll('[data-page]').forEach(btn => {
+    if (btn.dataset.page === page) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  positionDockPill();
+  if (page === 'overview') requestAnimationFrame(() => drawMetroSvg($('overview-metro-svg'), $('overview-commits'), currentRepo().commits.slice(0, 3), null));
+  if (page === 'history') renderHistory();
+  if (page === 'dependencies') positionSegmentedPill('dep');
+  if (page === 'health') positionSegmentedPill('health');
+  if (page === 'evolution') positionSegmentedPill('evo');
+  if (page === 'ask') positionSegmentedPill('scope');
+  document.title = `GitWorld · ${page.charAt(0).toUpperCase() + page.slice(1)}`;
+  if (instant) $('page-frame').className = 'page-frame';
+}
+
+async function navigate(page) {
+  if (!VIEW_ORDER.includes(page) || page === state.activePage || state.returning) return;
+  const seq = ++state.navSeq;
+  const dir = VIEW_ORDER.indexOf(page) > VIEW_ORDER.indexOf(state.activePage) ? 'right' : 'left';
+  const frame = $('page-frame');
+  frame.classList.remove('entering-from-right', 'entering-from-left', 'leaving-left', 'leaving-right');
+  frame.classList.add(dir === 'right' ? 'leaving-left' : 'leaving-right');
+  await pause(140);
+  if (seq !== state.navSeq) return;
+  setActivePage(page, true);
+  frame.classList.add(dir === 'right' ? 'entering-from-right' : 'entering-from-left');
+  document.querySelector(`[data-page="${page}"]`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: reducedMotion.matches ? 'instant' : 'smooth' });
+  await pause(280);
+  if (seq === state.navSeq) frame.classList.remove('entering-from-right', 'entering-from-left');
+}
+
+/* Form, Quick Samples, and Workspace Events */
+$('repo-form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (state.submitting || state.returning) return;
+  clearError();
+  let parsed;
+  try { parsed = parseRepository($('repo-url').value); }
+  catch (err) { setFormError(err.message); return; }
+  const key = parsed.name.toLowerCase().includes('jstack') ? 'jstack' : 'book-store';
+  void openWorkspace(key, `${parsed.owner}/${parsed.name}`);
+});
+$('repo-url').addEventListener('input', () => { if (!state.submitting) clearError(); });
+
+document.querySelectorAll('[data-sample]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.sample;
+    const r = REPOS[key];
+    $('repo-url').value = `https://github.com/${r.owner}/${r.name}`;
+    clearError();
+    void openWorkspace(key);
+  });
+});
+
+$('repo-switcher').addEventListener('change', e => { loadRepo(e.target.value); });
+
+$('back').addEventListener('click', async () => {
+  if (state.submitting || state.returning) return;
+  state.returning = true;
+  $('workspace').classList.add('returning');
+  await pause(180);
+  $('workspace').hidden = true;
+  $('workspace').classList.remove('returning', 'arriving');
+  $('welcome').hidden = false;
+  $('skip').href = '#repo-url';
+  $('skip').textContent = 'Skip to repository input';
+  document.title = 'GitWorld · Start with a repository';
+  clearError();
+  $('repo-url').focus({ preventScroll: true });
+  state.returning = false;
+  void syncBackground();
+});
+
+/* Dock Click, Keyboard, and Shared Tooltip (AnimateUI TooltipProvider pattern) */
+$('dock').addEventListener('click', e => {
+  const btn = e.target.closest('[data-page]');
+  if (btn) void navigate(btn.dataset.page);
+});
+$('dock').addEventListener('keydown', e => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const btns = [...$('dock').querySelectorAll('.dock-button')];
+  const idx = btns.indexOf(document.activeElement);
+  if (idx < 0) return;
+  e.preventDefault();
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? btns.length - 1 : (idx + (e.key === 'ArrowRight' ? 1 : -1) + btns.length) % btns.length;
+  btns[next].focus();
+});
+
+const tooltip = $('dock-tooltip');
+$('dock').addEventListener('pointerover', e => {
+  const btn = e.target.closest('.dock-button[data-tip]');
+  if (!btn || matchMedia('(max-width: 640px)').matches) return;
+  const rect = btn.getBoundingClientRect();
+  tooltip.textContent = btn.dataset.tip;
+  tooltip.style.left = `${rect.left + rect.width / 2}px`;
+  tooltip.style.top = `${rect.top - 36}px`;
+  tooltip.classList.add('visible');
+});
+$('dock').addEventListener('pointerleave', () => tooltip.classList.remove('visible'));
+
+/* Interactive Delegation Inside Views */
+$('branch-filter').addEventListener('change', renderHistory);
+$('commit-search').addEventListener('input', renderHistory);
+
+document.addEventListener('click', async e => {
+  const jump = e.target.closest('[data-jump]');
+  if (jump) { void navigate(jump.dataset.jump); return; }
+
+  const openSha = e.target.closest('[data-open-sha]');
+  if (openSha) {
+    state.selectedSha = openSha.dataset.openSha;
+    renderHistory();
+    await navigate('history');
+    return;
+  }
+
+  const selSha = e.target.closest('[data-select-sha]');
+  if (selSha) {
+    state.selectedSha = selSha.dataset.selectSha;
+    renderHistory();
+    if (matchMedia('(max-width: 1023px)').matches) $('commit-inspector').classList.add('mobile-open');
+    return;
+  }
+
+  const selMod = e.target.closest('[data-select-mod]');
+  if (selMod) {
+    state.selectedModule = selMod.dataset.selectMod;
+    renderDependencies();
+    if (matchMedia('(max-width: 1023px)').matches) $('module-inspector').classList.add('mobile-open');
+    return;
+  }
+
+  const gran = e.target.closest('[data-granularity]');
+  if (gran) {
+    state.depGranularity = gran.dataset.granularity;
+    gran.parentElement.querySelectorAll('.seg-btn').forEach(b => b.setAttribute('aria-selected', String(b === gran)));
+    positionSegmentedPill('dep');
+    renderDependencies();
+    return;
+  }
+
+  const risk = e.target.closest('[data-risk]');
+  if (risk) {
+    state.healthRisk = risk.dataset.risk;
+    risk.parentElement.querySelectorAll('.seg-btn').forEach(b => b.setAttribute('aria-selected', String(b === risk)));
+    positionSegmentedPill('health');
+    renderHealth();
+    return;
+  }
+
+  const evo = e.target.closest('[data-evo]');
+  if (evo) {
+    state.evoMode = evo.dataset.evo;
+    evo.parentElement.querySelectorAll('.seg-btn').forEach(b => b.setAttribute('aria-selected', String(b === evo)));
+    positionSegmentedPill('evo');
+    renderEvolution();
+    return;
+  }
+
+  const scope = e.target.closest('[data-scope]');
+  if (scope) {
+    state.askScope = scope.dataset.scope;
+    scope.parentElement.querySelectorAll('.seg-btn').forEach(b => b.setAttribute('aria-selected', String(b === scope)));
+    positionSegmentedPill('scope');
+    return;
+  }
+
+  const healthBtn = e.target.closest('.health-trigger');
+  if (healthBtn) {
+    const row = healthBtn.closest('.health-row');
+    const isOpen = row.classList.toggle('open');
+    healthBtn.setAttribute('aria-expanded', String(isOpen));
+    return;
+  }
+
+  const stepBtn = e.target.closest('[data-toggle-step]');
+  if (stepBtn) {
+    const k = stepBtn.dataset.toggleStep;
+    if (state.learned.has(k)) state.learned.delete(k); else state.learned.add(k);
+    renderLearning();
+    return;
+  }
+
+  const promptBtn = e.target.closest('[data-prompt]');
+  if (promptBtn) {
+    $('chat-input').value = promptBtn.dataset.prompt;
+    $('chat-form').requestSubmit();
+    return;
+  }
+
+  const closeDrawer = e.target.closest('[data-close-drawer]');
+  if (closeDrawer) { $(closeDrawer.dataset.closeDrawer).classList.remove('mobile-open'); return; }
+
+  if (e.target.closest('#open-commit-drawer')) $('commit-inspector').classList.add('mobile-open');
+  if (e.target.closest('#open-module-drawer')) $('module-inspector').classList.add('mobile-open');
+
+  if (e.target.closest('#re-explain-commit')) {
+    const box = $('commit-ai-box');
+    const r = currentRepo();
+    const sel = r.commits.find(c => c.sha === state.selectedSha);
+    box.innerHTML = `<div class="ai-head"><span>Synthesizing commit diff...</span><span class="mono">${state.model}</span></div><div class="ai-shimmer" style="width:92%"></div><div class="ai-shimmer" style="width:74%"></div>`;
+    await pause(520);
+    box.innerHTML = `<div class="ai-head"><span>Grounded Explanation</span><span class="mono">${state.provider} · ${state.model}</span></div><p class="ai-text">${sel.explanation}</p><div class="citation-row">${sel.citations.map(c => `<span class="cite-btn">${c}</span>`).join('')}</div>`;
+  }
+
+  if (e.target.closest('#overview-explain-btn')) {
+    const box = $('overview-ai-body');
+    const r = currentRepo();
+    box.innerHTML = `<div class="ai-shimmer" style="width:90%"></div><div class="ai-shimmer" style="width:78%"></div><div class="ai-shimmer" style="width:55%"></div>`;
+    await pause(520);
+    renderOverview();
+  }
+
+  if (e.target.closest('#evo-explain-btn')) {
+    const box = $('evo-ai-output');
+    const r = currentRepo();
+    box.innerHTML = `<div class="ai-head"><span>Synthesizing ${esc(r.compare.base)}..${esc(r.compare.target)}...</span><span class="mono">${esc(state.model)}</span></div><div class="ai-shimmer" style="width:92%"></div><div class="ai-shimmer" style="width:70%"></div>`;
+    await pause(520);
+    box.innerHTML = `<div class="ai-head"><span>Range Synthesis (${esc(r.compare.base)}..${esc(r.compare.target)})</span><span class="mono">${esc(state.provider)} · ${esc(state.model)}</span></div><p class="ai-text">${esc(r.compare.note)}</p>`;
+  }
+
+  if (e.target.closest('#ask-this-commit')) {
+    const r = currentRepo();
+    const sel = r.commits.find(c => c.sha === state.selectedSha);
+    $('commit-inspector').classList.remove('mobile-open');
+    state.askScope = 'commit';
+    await navigate('ask');
+    document.querySelectorAll('[data-scope]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.scope === 'commit')));
+    positionSegmentedPill('scope');
+    $('chat-input').value = `Summarize why ${sel.sha} changed ${sel.files[0]}`;
+    $('chat-form').requestSubmit();
+  }
+
+  if (e.target.closest('#ask-this-module')) {
+    $('module-inspector').classList.remove('mobile-open');
+    state.askScope = 'module';
+    await navigate('ask');
+    document.querySelectorAll('[data-scope]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.scope === 'module')));
+    positionSegmentedPill('scope');
+    $('chat-input').value = `How does ${state.selectedModule} interact with neighbors?`;
+    $('chat-form').requestSubmit();
+  }
+});
+
+/* Ask Repo Chat Handler */
+$('chat-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = $('chat-input').value.trim();
+  if (!q) return;
+  const r = currentRepo();
+  const thread = state.chats[r.id];
+  thread.push({ role: 'user', text: q });
+  $('chat-input').value = '';
+  renderAsk();
+
+  await pause(380);
+  const mode = state.askScope === 'repo' ? `llm · ${state.model}` : 'fast_path';
+  const sel = r.commits.find(c => c.sha === state.selectedSha) || r.commits[0];
+  const answer = state.askScope === 'commit'
+    ? `Commit ${sel.sha} (${sel.branch}) updated ${sel.files.join(', ')}. ${sel.explanation}`
+    : state.askScope === 'module'
+      ? `Module ${state.selectedModule} encapsulates ${(r.nodes.find(n => n.id === state.selectedModule) || r.nodes[0]).summary}`
+      : `Across ${r.owner}/${r.name}, ${r.summary} Key hotspot to watch first: ${r.health[0].file}.`;
+  thread.push({ role: 'assistant', mode, text: answer, citations: sel.citations });
+  renderAsk();
+});
+
+/* Runtime Settings Modal */
+$('open-settings').addEventListener('click', () => {
+  $('set-provider').value = state.provider;
+  $('set-model').value = state.model;
+  $('set-oversized').checked = state.allowOversized;
+  $('settings-modal').hidden = false;
+  $('set-provider').focus();
+});
+const closeSettings = () => { $('settings-modal').hidden = true; $('open-settings').focus(); };
+$('close-settings').addEventListener('click', closeSettings);
+$('cancel-settings').addEventListener('click', closeSettings);
+$('settings-modal').addEventListener('click', e => { if (e.target === $('settings-modal')) closeSettings(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('settings-modal').hidden) closeSettings(); });
+$('save-settings').addEventListener('click', () => {
+  state.provider = $('set-provider').value;
+  state.model = $('set-model').value;
+  state.allowOversized = $('set-oversized').checked;
+  $('llm-pill-text').textContent = `${state.provider === 'ollama' ? 'ollama' : 'openai'} · ${state.model}`;
+  renderHistory();
+  closeSettings();
+});
+
+window.addEventListener('resize', () => {
+  if (!$('workspace').hidden) {
+    positionDockPill();
+    updateDockHint();
+    positionSegmentedPill('dep');
+    positionSegmentedPill('health');
+    positionSegmentedPill('evo');
+    positionSegmentedPill('scope');
+    if (state.activePage === 'overview') drawMetroSvg($('overview-metro-svg'), $('overview-commits'), currentRepo().commits.slice(0, 3), null);
+    if (state.activePage === 'history') renderHistory();
+  }
+}, { passive: true });
+
+/* Continuous GPU-light Workspace Background Constellation Animation */
+let wsBgPaused = false;
+let bgRaf = null;
+const bgNodes = Array.from({ length: 34 }, (_, idx) => ({
+  x: ((idx * 97) % 100) / 100,
+  y: ((idx * 61) % 100) / 100,
+  vx: ((idx % 2 ? 1 : -1) * (0.00012 + (idx % 5) * 0.00003)),
+  vy: ((idx % 3 ? -1 : 1) * (0.00009 + (idx % 4) * 0.000025)),
+  r: idx % 5 === 0 ? 2.4 : 1.5
+}));
+
+function startBgAnimation() {
+  const canvas = $('bg-network');
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const resizeCanvas = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+  resizeCanvas();
+
+  const shouldAnimate = () => !wsBgPaused && !reducedMotion.matches && !document.hidden && !$('workspace').hidden;
+  $('ws-bg-wrap').classList.toggle('paused', wsBgPaused || reducedMotion.matches);
+  $('ws-motion-icon').setAttribute('href', wsBgPaused ? '#i-play' : '#i-pause');
+
+  if (bgRaf) cancelAnimationFrame(bgRaf);
+  let t = 0;
+  const step = () => {
+    const w = window.innerWidth, h = window.innerHeight;
+    if (canvas.width !== Math.floor(w * Math.min(window.devicePixelRatio || 1, 2))) resizeCanvas();
+    ctx.clearRect(0, 0, w, h);
+    t += 0.016;
+    const moving = shouldAnimate();
+    for (const n of bgNodes) {
+      if (moving) {
+        n.x = (n.x + n.vx + 1) % 1;
+        n.y = (n.y + n.vy + 1) % 1;
+      }
+    }
+    const maxDist = Math.min(w, h) * 0.24;
+    for (let i = 0; i < bgNodes.length; i++) {
+      const a = bgNodes[i], ax = a.x * w, ay = a.y * h;
+      for (let j = i + 1; j < bgNodes.length; j++) {
+        const b = bgNodes[j], bx = b.x * w, by = b.y * h;
+        const d = Math.hypot(ax - bx, ay - by);
+        if (d < maxDist) {
+          const alpha = (1 - d / maxDist) * 0.22;
+          ctx.strokeStyle = `rgba(102, 252, 241, ${alpha.toFixed(3)})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+        }
+      }
+    }
+    for (let i = 0; i < bgNodes.length; i++) {
+      const n = bgNodes[i];
+      const pulse = 0.4 + 0.3 * Math.sin(t * 1.4 + i);
+      ctx.fillStyle = i % 3 === 0 ? `rgba(102, 252, 241, ${pulse.toFixed(2)})` : `rgba(69, 162, 158, ${(pulse * 0.9).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(n.x * w, n.y * h, n.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (moving) bgRaf = requestAnimationFrame(step);
+    else bgRaf = null;
+  };
+  bgRaf = requestAnimationFrame(step);
+}
+
+$('ws-motion-toggle').addEventListener('click', () => {
+  wsBgPaused = !wsBgPaused;
+  startBgAnimation();
+});
+document.addEventListener('visibilitychange', () => { if (!$('workspace').hidden) startBgAnimation(); });
+
+void syncBackground();
+</script>
+</body>
+</html>

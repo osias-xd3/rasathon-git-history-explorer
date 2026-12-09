@@ -1,6 +1,6 @@
-# Git History Explorer
+# GitWorld
 
-A local web application that helps new developers quickly understand an unfamiliar public GitHub repository from its real Git history and source code:
+GitWorld is a local web application that helps new developers quickly understand an unfamiliar public GitHub repository from its real Git history and source code. Paste a repository link on the landing page, then explore it in the animated workspace:
 
 - **Interactive Commit & Branch Metro DAG:** Multi-branch commit graph with lane layout, merge parent edges, branch/author/date/file/search filtering, and commit inspection.
 - **Grounded Change Explanations:** Plain-English commit and commit-range summaries grounded in real commit messages and diffs—explicitly quoting commit rationale only when present and disclosing truncated large diffs.

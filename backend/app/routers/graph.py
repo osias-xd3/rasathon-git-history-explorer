@@ -112,7 +112,7 @@ async def list_commits(
     matched_shas: set[str] | None = None
     if q is not None and q.strip():
         q_clean = q.strip()
-        fts_hits = db.search_commits_fts(q_clean, limit=2000)
+        fts_hits = db.search_commits_fts(q_clean, limit=None)
         matched_shas = {hit["sha"] for hit in fts_hits}
         if _HEX_SHA_RE.fullmatch(q_clean):
             with db.connect() as conn:
@@ -149,9 +149,9 @@ async def list_commits(
         if norm_path.endswith("/"):
             clauses.append(
                 "EXISTS (SELECT 1 FROM commit_files cf WHERE cf.commit_sha = c.sha "
-                "AND (cf.path LIKE ? OR cf.old_path LIKE ?))"
+                "AND (substr(cf.path, 1, ?) = ? OR substr(cf.old_path, 1, ?) = ?))"
             )
-            params.extend([f"{norm_path}%", f"{norm_path}%"])
+            params.extend([len(norm_path), norm_path, len(norm_path), norm_path])
         else:
             clauses.append(
                 "EXISTS (SELECT 1 FROM commit_files cf WHERE cf.commit_sha = c.sha "
@@ -167,12 +167,11 @@ async def list_commits(
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with db.connect() as conn:
-        rows = conn.execute(
-            f"SELECT c.* FROM commits c {where_sql} ORDER BY c.row_index ASC",
-            params,
-        ).fetchall()
-
         if lower_bound is not None or upper_bound is not None:
+            rows = conn.execute(
+                f"SELECT c.* FROM commits c {where_sql} ORDER BY c.row_index ASC",
+                params,
+            ).fetchall()
             filtered_rows = []
             for row in rows:
                 commit_dt = _parse_commit_datetime(row["author_date"])
@@ -183,11 +182,16 @@ async def list_commits(
                 if upper_bound is not None and commit_dt > upper_bound:
                     continue
                 filtered_rows.append(row)
+            total = len(filtered_rows)
+            page_rows = filtered_rows[offset : offset + limit]
         else:
-            filtered_rows = list(rows)
-
-        total = len(filtered_rows)
-        page_rows = filtered_rows[offset : offset + limit]
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM commits c {where_sql}", params
+            ).fetchone()[0]
+            page_rows = conn.execute(
+                f"SELECT c.* FROM commits c {where_sql} ORDER BY c.row_index ASC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
 
         parents_by_sha: dict[str, list[str]] = {}
         if page_rows:

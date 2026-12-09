@@ -112,10 +112,7 @@ export function subscribeRepoProgress(
   };
 
   source.onerror = () => {
-    if (!terminated) {
-      onError?.(new Error("Lost connection to ingestion progress stream."));
-    }
-    source.close();
+    if (terminated) source.close();
   };
 
   return () => {

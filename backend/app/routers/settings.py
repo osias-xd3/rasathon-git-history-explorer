@@ -30,7 +30,8 @@ class UpdateLLMSettingsRequest(BaseModel):
 def _validate_http_url(url: str, field_name: str) -> str:
     cleaned = url.strip().rstrip("/")
     parsed = urlsplit(cleaned)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+    if (parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname
+            or parsed.username or parsed.password or parsed.query or parsed.fragment):
         raise HTTPException(
             status_code=400,
             detail=f"{field_name} must be a valid http:// or https:// URL.",
@@ -124,6 +125,11 @@ async def update_llm_settings(
         if not cleaned_model:
             raise HTTPException(status_code=400, detail="llm_model must not be empty.")
         updates["llm_model"] = cleaned_model
+
+    old_origin = urlsplit(settings.llm_base_url or "").netloc.lower()
+    new_origin = urlsplit(updates.get("llm_base_url") or settings.llm_base_url or "").netloc.lower()
+    if old_origin != new_origin and "llm_api_key" not in fields_set:
+        updates["llm_api_key"] = None
 
     if payload.clear_api_key:
         updates["llm_api_key"] = None

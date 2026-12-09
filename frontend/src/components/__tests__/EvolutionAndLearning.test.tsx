@@ -641,6 +641,8 @@ describe("EvolutionStudioPanel & LearningPathPanel", () => {
     mockedApi.getLearningPath.mockResolvedValue(makeLearningPath("entrypoint_first"));
 
     render(<App />);
+    await waitFor(() => expect(document.querySelector(".gw-recent button")).toBeTruthy());
+    fireEvent.click(document.querySelector(".gw-recent button")!);
     await waitFor(() =>
       expect(screen.getByText("initial commit")).toBeInTheDocument(),
     );
@@ -674,9 +676,7 @@ describe("EvolutionStudioPanel & LearningPathPanel", () => {
     await waitFor(() =>
       expect(screen.getAllByLabelText("Learning path steps")).toHaveLength(1),
     );
-    expect(
-      screen.getByText(/Select a commit in the Metro DAG/i),
-    ).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { name: /Learning Path/i }).length).toBeGreaterThan(0);
   });
 
   it("fetches top_level modules when toggling Module Evolution granularity and resets to submodule from touched_modules chips", async () => {

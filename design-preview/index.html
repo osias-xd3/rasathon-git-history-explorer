@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="A minimal, interactive Charcoal and Cyan preview for GitWorld.">
+<title>GitWorld · Start with a repository</title>
+<!--
+  Approved direction A: centered entry page, Enter submission, floating bottom dock.
+  Review prototype only. No API calls, cloning, telemetry, paid assets, or dependencies.
+  Original CSS/JS explores the public interaction patterns at:
+  https://www.vengenceui.com/ — restrained hover and press feedback
+  https://animate-ui.com/ — animated navigation and content transitions
+  https://www.uilora.com/ — minimal responsive composition
+  These are inspiration references, not bundled or installed library components.
+  Workspace destinations are navigation placeholders, pending separate design approval.
+  Original repository-history video rendered locally with Pillow and FFmpeg:
+  16-second periodic scroll, 1280x720, 24 fps, H.264, no audio track.
+  No third-party footage, generation credits, or external media requests.
+  Keep assets/ beside this HTML when moving the preview.
+-->
+<style>
+  :root {
+    --background: #0B0C10;
+    --slate: #1F2833;
+    --text: #C5C6C7;
+    --accent: #66FCF1;
+    --teal: #45A29E;
+    --surface: var(--slate);
+    --raised: color-mix(in srgb, var(--slate), var(--text) 5%);
+    --muted: color-mix(in srgb, var(--background), var(--text) 85%);
+    --quiet: color-mix(in srgb, var(--background), var(--text) 68%);
+    --line: color-mix(in srgb, var(--slate), var(--teal) 30%);
+    --ease: cubic-bezier(.2, .8, .2, 1);
+    font-family: Inter, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+    color: var(--text);
+    background: var(--background);
+    font-synthesis: none;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-width: 280px; -webkit-font-smoothing: antialiased; }
+  button, input { font: inherit; }
+  button { cursor: pointer; color: inherit; -webkit-tap-highlight-color: transparent; }
+  button:disabled { cursor: wait; }
+  button, a, input { outline-offset: 5px; }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); }
+  h1, h2, h3, p { margin: 0; }
+  svg { display: block; }
+  .icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+  .skip { position: fixed; top: -80px; left: 20px; z-index: 100; padding: 12px 16px; border-radius: 10px; background: var(--accent); color: var(--background); font-size: 13px; }
+  .skip:focus { top: 12px; }
+  [hidden] { display: none !important; }
+  .screen { min-height: 100svh; }
+  .welcome { position: relative; isolation: isolate; display: flex; flex-direction: column; overflow: hidden; background: var(--background); }
+  .ambient { position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--background) url("assets/repository-history-poster.webp") center / cover no-repeat; }
+  .ambient video { width: 100%; height: 100%; position: absolute; inset: 0; object-fit: cover; opacity: 0; transition: opacity 500ms ease; }
+  .ambient.has-frame:not(.still) video { opacity: 1; }
+  .ambient:after { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse 42% 65% at 50% 46%, color-mix(in srgb, var(--background) 96%, transparent) 0%, color-mix(in srgb, var(--background) 82%, transparent) 46%, color-mix(in srgb, var(--background) 24%, transparent) 100%), linear-gradient(0deg, var(--background), transparent 24%, transparent 78%, color-mix(in srgb, var(--background) 60%, transparent)); }
+  .motion-control { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 7px 10px; color: var(--quiet); background: color-mix(in srgb, var(--background) 85%, transparent); border: 1px solid var(--line); border-radius: 7px; font-size: 10px; transition: color 180ms, border-color 180ms; }
+  .motion-control:hover { color: var(--accent); border-color: var(--teal); }
+  .motion-control .icon { width: 12px; height: 12px; }
+  .masthead { display: flex; justify-content: space-between; align-items: center; padding: 31px 40px; gap: 20px; }
+  .wordmark { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 550; letter-spacing: -.015em; }
+  .wordmark .icon { width: 20px; height: 23px; color: var(--accent); }
+  .preview-tag { color: var(--quiet); font-size: 10px; letter-spacing: .04em; display: flex; align-items: center; gap: 7px; }
+  .preview-tag:before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: .6; }
+  .entry { width: min(100%, 780px); padding: 45px 24px 84px; margin: auto; text-align: center; }
+  .entry-mark { display: grid; place-items: center; width: 53px; height: 53px; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); color: var(--accent); margin: 0 auto 29px; transform: none; }
+  .entry-mark .icon { width: 25px; height: 25px; transform: none; }
+  .entry h1 { font-size: clamp(38px, 4.7vw, 65px); font-weight: 500; letter-spacing: -.057em; line-height: 1.13; }
+  .entry h1 span { color: var(--accent); }
+  .subtitle { margin: 21px auto 35px; max-width: 410px; color: var(--muted); font-size: 14px; line-height: 1.8; }
+  .repo-form { max-width: 590px; margin: 0 auto; }
+  .input-shell { display: flex; align-items: center; min-height: 66px; gap: 14px; padding: 10px 12px 10px 20px; border: 1px solid color-mix(in srgb, var(--background), var(--accent) 32%); border-radius: 15px; background: var(--surface); box-shadow: 0 8px 32px color-mix(in srgb, var(--background) 70%, transparent); transition: border-color 180ms, box-shadow 180ms, background 180ms; }
+  .input-shell > .icon { color: var(--muted); width: 19px; height: 19px; }
+  .input-shell:focus-within { border-color: var(--teal); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 6%, transparent), 0 12px 40px color-mix(in srgb, var(--background) 80%, transparent); background: var(--slate); }
+  .input-shell.invalid { border-style: dashed; border-color: var(--accent); }
+  #repo-url { min-width: 0; flex: 1; padding: 10px 0; color: var(--text); background: transparent; border: 0; outline: 0; font-size: 13px; letter-spacing: -.01em; }
+  #repo-url::placeholder { color: var(--quiet); opacity: 1; }
+  #repo-url:disabled { opacity: .75; }
+  .submit { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 42px; padding: 0 13px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--background), var(--accent) 30%); color: var(--accent); background: color-mix(in srgb, var(--background), var(--accent) 10%); transition: background 180ms, border-color 180ms, transform 180ms; }
+  .submit span { font-size: 10px; }
+  .submit .icon { width: 16px; height: 16px; }
+  .submit:hover { background: var(--accent); color: var(--background); border-color: var(--accent); transform: translateY(-1px); }
+  .submit:active { transform: translateY(1px); }
+  .submit:disabled { transform: none; opacity: .65; }
+  .input-help { color: var(--quiet); font-size: 10px; line-height: 1.8; margin-top: 12px; }
+  .input-help strong { color: var(--muted); font-weight: 500; }
+  .form-status { min-height: 22px; margin: 9px 0 0; font-size: 11px; line-height: 1.7; color: var(--accent); }
+  .feature-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 27px; padding: 0; margin: 25px 0 0; list-style: none; }
+  .feature-list li { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
+  .feature-list .icon { width: 15px; height: 15px; color: var(--teal); }
+  .landing-footer { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; padding: 24px 40px 29px; color: var(--quiet); font-size: 10px; line-height: 1.8; text-align: center; }
+  .entry > *, .masthead, .landing-footer { animation: arrive 420ms var(--ease) backwards; }
+  .entry-mark { animation-name: arrive; }
+  .entry h1 { animation-delay: 30ms; }
+  .subtitle { animation-delay: 60ms; }
+  .repo-form { animation-delay: 90ms; }
+  .feature-list { animation-delay: 120ms; }
+  .welcome.leaving .entry, .welcome.leaving .masthead, .welcome.leaving .landing-footer { opacity: 0; transform: translateY(-4px); transition: opacity 160ms, transform 220ms var(--ease); }
+  .transition-surface { position: fixed; z-index: 60; inset: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 18px; transform-origin: top left; transform: translate(var(--x),var(--y)) scale(var(--sx),var(--sy)); opacity: 1; pointer-events: none; transition: transform 420ms var(--ease), border-radius 420ms var(--ease), opacity 180ms; }
+  .transition-surface.expanded { transform: translate(0,0) scale(1,1); border-radius: 0; }
+  .transition-surface.finished { opacity: 0; }
+  .workspace { padding: 110px 28px 170px; }
+  .floating-back { position: fixed; z-index: 25; top: 25px; left: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 42px; padding: 11px 15px; border: 1px solid var(--line); border-radius: 24px; background: var(--surface); color: var(--muted); font-size: 11px; box-shadow: 0 8px 24px color-mix(in srgb, var(--background) 60%, transparent); transition: color 180ms, background 180ms, transform 180ms; }
+  .floating-back:hover { color: var(--text); background: var(--raised); transform: translateX(-2px); }
+  .floating-back .icon { width: 15px; height: 15px; }
+  .workspace-note { position: absolute; top: 40px; right: 30px; color: var(--quiet); font-size: 10px; }
+  .workspace-main { width: min(100%, 880px); margin: 0 auto; }
+  .repo-context { display: flex; justify-content: center; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-bottom: 24px; overflow-wrap: anywhere; }
+  .repo-context .icon { width: 15px; height: 15px; color: var(--accent); }
+  .sample-tag { color: var(--accent); background: color-mix(in srgb, var(--background), var(--accent) 8%); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; font-size: 9px; margin-left: 4px; }
+  .page-frame { opacity: 1; transform: translateY(0); transition: opacity 140ms, transform 180ms var(--ease); }
+  .page-frame.switching { opacity: 0; transform: translateY(-5px); }
+  .page-frame.entering { animation: arrive 260ms var(--ease) backwards; }
+  .page-header { text-align: center; margin-bottom: 32px; }
+  .page-header h1 { font-size: clamp(28px,4vw,40px); font-weight: 500; letter-spacing: -.045em; line-height: 1.2; outline: none; }
+  .page-header h1:focus-visible { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 8px; text-decoration-thickness: 1px; }
+  .page-header p { color: var(--muted); font-size: 12px; line-height: 1.85; max-width: 450px; margin: 13px auto 0; }
+  .sample-panel { border: 1px solid var(--line); border-radius: 17px; background: var(--surface); overflow: hidden; }
+  .sample-heading { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 20px 24px; border-bottom: 1px solid var(--line); }
+  .sample-heading h2 { font-size: 12px; font-weight: 500; }
+  .sample-heading span { color: var(--quiet); font-size: 10px; }
+  .sample-grid { display: grid; grid-template-columns: 1.25fr 1fr; }
+  .sample-history { position: relative; padding: 14px 23px 20px 75px; }
+  .sample-history > svg { position: absolute; left: 23px; top: 14px; width: 36px; height: 216px; fill: none; stroke: var(--accent); stroke-width: 1.4; }
+  .sample-history circle { fill: var(--surface); stroke-width: 1.7; }
+  .sample-history circle:first-of-type { fill: var(--accent); }
+  .sample-row { height: 72px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+  .sample-row strong { font-size: 11px; font-weight: 450; }
+  .sample-row small { color: var(--quiet); font-size: 10px; }
+  .sample-summary { padding: 27px 26px; border-left: 1px solid var(--line); }
+  .sample-summary .eyebrow { display: flex; align-items: center; gap: 6px; margin-bottom: 15px; color: var(--accent); font-size: 10px; }
+  .sample-summary .icon { width: 14px; height: 14px; }
+  .sample-summary p { color: var(--muted); font-size: 12px; line-height: 1.85; }
+  .sample-summary .disclosure { color: var(--quiet); font-size: 10px; margin-top: 18px; }
+  .destination-placeholder { display: grid; place-items: center; align-content: center; gap: 16px; text-align: center; min-height: 300px; padding: 34px; border: 1px dashed var(--line); border-radius: 17px; background: color-mix(in srgb, var(--background), var(--text) 1%); }
+  .placeholder-mark { width: 50px; height: 50px; display: grid; place-items: center; color: var(--accent); background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+  .destination-placeholder h2 { font-size: 14px; font-weight: 500; }
+  .destination-placeholder p { color: var(--muted); font-size: 12px; max-width: 330px; line-height: 1.9; }
+  .workspace-caption { margin-top: 18px; color: var(--quiet); font-size: 10px; text-align: center; line-height: 1.8; }
+  .dock-wrap { position: fixed; bottom: max(25px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 30; max-width: calc(100vw - 28px); width: max-content; }
+  .dock-label { color: var(--quiet); text-align: center; margin-bottom: 11px; font-size: 9px; letter-spacing: .04em; pointer-events: none; }
+  .dock { display: flex; align-items: center; gap: 5px; padding: 7px; max-width: calc(100vw - 28px); overflow-x: auto; border: 1px solid color-mix(in srgb, var(--background), var(--accent) 25%); border-radius: 21px; background: var(--slate); box-shadow: 0 15px 50px color-mix(in srgb, var(--background) 85%, transparent); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  .dock-button { position: relative; display: flex; flex-shrink: 0; flex-direction: column; align-items: center; justify-content: center; gap: 7px; width: 72px; min-height: 62px; padding: 9px 5px; border: 1px solid transparent; border-radius: 14px; color: var(--muted); background: transparent; transition: color 180ms, background 180ms, transform 200ms var(--ease), border-color 180ms; }
+  .dock-button span { font-size: 9px; white-space: nowrap; }
+  .dock-button .icon { width: 19px; height: 19px; transition: transform 200ms var(--ease); }
+  .dock-button:hover { background: color-mix(in srgb, var(--background), var(--accent) 11%); color: var(--text); }
+  .dock-button:hover .icon { color: var(--accent); }
+  .dock-button[aria-current="page"] { background: color-mix(in srgb, var(--background), var(--accent) 17%); color: var(--accent); border-color: color-mix(in srgb, var(--background), var(--accent) 25%); }
+  .dock-button:focus-visible { outline-offset: -2px; }
+  .dock-button:active { background: color-mix(in srgb, var(--slate), var(--teal) 22%); }
+  .workspace.arriving .workspace-main { animation: arrive 350ms var(--ease) backwards; }
+  .workspace.arriving .dock-wrap { animation: dock-arrive 380ms var(--ease) backwards; }
+  .workspace.returning { opacity: 0; transform: translateY(5px); transition: opacity 180ms, transform 180ms; }
+  @keyframes arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes dock-arrive { from { opacity: 0; transform: translate(-50%,8px); } to { opacity: 1; transform: translate(-50%,0); } }
+  @media (min-height: 900px) { .entry { padding-bottom: 110px; } }
+  @media (max-width: 640px) {
+    .masthead { padding: 24px; }
+    .ambient { background-position: 18% center; }
+    .ambient video { object-position: 18% center; }
+    .ambient:after { background: radial-gradient(ellipse at 50% 45%, color-mix(in srgb, var(--background) 92%, transparent), color-mix(in srgb, var(--background) 48%, transparent)), linear-gradient(0deg, var(--background), transparent 30%, transparent 80%, var(--background)); }
+    .wordmark { font-size: 11px; }
+    .preview-tag { font-size: 9px; }
+    .entry { padding: 35px 22px 55px; }
+    .entry-mark { width: 46px; height: 46px; border-radius: 14px; margin-bottom: 25px; }
+    .entry h1 { font-size: clamp(37px,8vw,49px); }
+    .subtitle { font-size: 12px; max-width: 290px; margin-top: 20px; margin-bottom: 30px; }
+    .input-shell { min-height: 60px; padding: 8px 9px 8px 14px; gap: 10px; border-radius: 13px; }
+    #repo-url { font-size: 16px; letter-spacing: -.025em; }
+    #repo-url::placeholder { font-size: 11px; letter-spacing: 0; }
+    .submit { width: 39px; height: 39px; padding: 0; flex-shrink: 0; }
+    .submit span { display: none; }
+    .input-help { font-size: 9px; }
+    .feature-list { gap: 16px; margin-top: 20px; }
+    .feature-list li { font-size: 9px; gap: 5px; }
+    .feature-list .icon { width: 13px; height: 13px; }
+    .landing-footer { justify-content: center; font-size: 9px; padding: 18px 22px 24px; }
+    .workspace { padding: 112px 20px 160px; }
+    .floating-back { top: 21px; left: 20px; }
+    .workspace-note { right: 20px; top: 37px; font-size: 9px; }
+    .sample-grid { grid-template-columns: 1fr; }
+    .sample-summary { border-left: 0; border-top: 1px solid var(--line); padding: 22px 24px; }
+    .sample-history { padding-bottom: 12px; }
+    .sample-heading { padding: 17px 20px; }
+    .sample-heading span { font-size: 9px; }
+    .dock-wrap { bottom: max(16px, env(safe-area-inset-bottom)); }
+    .dock { gap: 2px; padding: 5px; border-radius: 18px; }
+    .dock-button { width: 62px; min-height: 59px; border-radius: 12px; }
+    .dock-button span { font-size: 8px; }
+    .dock-button .icon { width: 18px; height: 18px; }
+    .destination-placeholder { padding: 25px; min-height: 320px; }
+  }
+  @media (max-width: 370px) {
+    .masthead { padding: 21px 18px; }
+    .wordmark { gap: 7px; font-size: 10px; }
+    .entry { padding-left: 16px; padding-right: 16px; }
+    .feature-list { gap: 10px; }
+    .feature-list li { font-size: 8px; }
+    .feature-list .icon { width: 12px; height: 12px; }
+    .workspace-note { max-width: 100px; text-align: right; line-height: 1.7; top: 30px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *:before, *:after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+    .dock-button:hover .icon, .submit:hover, .submit:active { transform: none; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" id="skip" href="#repo-url">Skip to repository input</a>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 4 12 8-12 8Z"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 3v12M18 9a6 6 0 0 1-6 6H6"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 13 4-4M8 15l-2 2a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0M16 9l2-2a4 4 0 0 1 6 6l-5 5a4 4 0 0 1-6 0" transform="translate(2 0) scale(.83 1)"/></symbol>
+    <symbol id="i-enter" viewBox="0 0 24 24"><path d="M19 5v8H5m5-5-5 5 5 5"/></symbol>
+    <symbol id="i-network" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="6" rx="1"/><rect x="2" y="16" width="7" height="5" rx="1"/><rect x="15" y="16" width="7" height="5" rx="1"/><path d="M12 9v4M5.5 16v-3h13v3"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5ZM20 2v4M18 4h4"/></symbol>
+    <symbol id="i-repo" viewBox="0 0 24 24"><path d="M5 19V5a2 2 0 0 1 2-2h13v18H7a2 2 0 0 1 0-4h13M9 7h6M9 11h4"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5v16M3 3h5a4 4 0 0 1 4 3 4 4 0 0 1 4-3h5v16h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3Z"/></symbol>
+  </defs>
+</svg>
+<div class="screen welcome" id="welcome">
+  <div class="ambient" id="ambient" aria-hidden="true"><video id="history-video" muted loop playsinline preload="none" poster="assets/repository-history-poster.webp" data-src="assets/repository-history.mp4" tabindex="-1" disablepictureinpicture></video></div>
+  <header class="masthead"><div class="wordmark"><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>GitWorld</div><span class="preview-tag">Design preview</span></header>
+  <main class="entry" id="entry">
+    <div class="entry-mark" aria-hidden="true"><svg class="icon"><use href="#i-branch"/></svg></div>
+    <h1>Understand any<br><span>repository.</span></h1>
+    <p class="subtitle">A link is all you need to start.<br>Discover the history and the thinking behind the code.</p>
+    <form class="repo-form" id="repo-form" novalidate>
+      <label for="repo-url" class="sr-only">Public GitHub repository link</label>
+      <div class="input-shell" id="input-shell">
+        <svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>
+        <input id="repo-url" name="repository" type="text" inputmode="url" enterkeyhint="go" placeholder="Paste a GitHub repository link" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="2048" aria-describedby="input-help form-status" required>
+        <button class="submit" id="submit" type="submit" aria-label="Explore repository — press Enter" title="Explore repository (Enter)"><span>Enter</span><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></button>
+      </div>
+      <p class="input-help" id="input-help">Public GitHub repositories <span aria-hidden="true">&nbsp;·&nbsp;</span> Press <strong>Enter</strong> to explore</p>
+      <p class="form-status" id="form-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </form>
+    <ul class="feature-list" aria-label="What you can explore">
+      <li><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>Explore commit history</li>
+      <li><svg class="icon" aria-hidden="true"><use href="#i-network"/></svg>Map dependencies</li>
+      <li><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Ask your codebase</li>
+    </ul>
+  </main>
+  <footer class="landing-footer"><span>Preview only. No repository is cloned or sent anywhere.</span><button class="motion-control" id="motion-control" type="button" aria-label="Pause background video"><svg class="icon" aria-hidden="true"><use id="motion-icon" href="#i-pause"/></svg><span id="motion-label">Pause background</span></button></footer>
+</div>
+<div class="transition-surface" id="transition-surface" aria-hidden="true" hidden></div>
+<div class="screen workspace" id="workspace" hidden>
+  <button class="floating-back" id="back" aria-label="Return to repository input"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>New repository</button>
+  <span class="workspace-note">Sample workspace · No live data</span>
+  <main class="workspace-main">
+    <div class="repo-context"><svg class="icon" aria-hidden="true"><use href="#i-repo"/></svg><span id="repo-context"></span><span class="sample-tag">Navigation preview</span></div>
+    <div class="page-frame" id="page-frame">
+      <header class="page-header"><h1 id="page-title" tabindex="-1">A little context. A clearer codebase.</h1><p id="page-description">Your repository’s story will start here. Use the floating dock to try moving between views.</p></header>
+      <section class="sample-panel" id="overview-panel" aria-labelledby="sample-title">
+        <div class="sample-heading"><h2 id="sample-title">A glimpse of the workspace</h2><span>Illustrative content</span></div>
+        <div class="sample-grid">
+          <div class="sample-history">
+            <svg viewBox="0 0 36 216" aria-hidden="true"><path d="M10 36V180M10 36C10 72 29 72 29 108S10 144 10 180"/><circle cx="10" cy="36" r="4"/><circle cx="29" cy="108" r="4"/><circle cx="10" cy="180" r="4"/></svg>
+            <div class="sample-row"><strong>Bring the latest changes together</strong><small>Sample merge commit</small></div>
+            <div class="sample-row"><strong>Build something new</strong><small>Sample feature branch</small></div>
+            <div class="sample-row"><strong>Start with a foundation</strong><small>Sample initial commit</small></div>
+          </div>
+          <div class="sample-summary"><div class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>The bigger picture</div><p>See what changed, how modules connect, and where to start reading — one view at a time.</p><p class="disclosure">This example is not generated from the link you entered. Real repository details will be connected after approval.</p></div>
+        </div>
+      </section>
+      <section class="destination-placeholder" id="placeholder-panel" aria-labelledby="placeholder-title" hidden><div class="placeholder-mark"><svg class="icon" aria-hidden="true"><use id="placeholder-icon" href="#i-branch"/></svg></div><h2 id="placeholder-title">This page comes next.</h2><p>This is a transition preview. The page’s design and functionality will be proposed separately for your approval.</p></section>
+    </div>
+    <p class="workspace-caption" id="workspace-caption">Try the dock below. The next pages are placeholders for reviewing the navigation.</p>
+  </main>
+  <div class="dock-wrap"><p class="dock-label" id="dock-hint">Your workspace, one click away</p><nav class="dock" id="dock" aria-label="Floating workspace navigation">
+    <button class="dock-button" data-page="overview" aria-current="page" aria-label="Repository overview"><svg class="icon" aria-hidden="true"><use href="#i-repo"/></svg><span>Overview</span></button>
+    <button class="dock-button" data-page="history" aria-label="Commit history — preview destination"><svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg><span>History</span></button>
+    <button class="dock-button" data-page="dependencies" aria-label="Dependency map — preview destination"><svg class="icon" aria-hidden="true"><use href="#i-network"/></svg><span>Dependencies</span></button>
+    <button class="dock-button" data-page="health" aria-label="Code health — preview destination"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span>Code health</span></button>
+    <button class="dock-button" data-page="evolution" aria-label="Evolution — preview destination"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Evolution</span></button>
+    <button class="dock-button" data-page="learning" aria-label="Learning path — preview destination"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span>Learning</span></button>
+    <button class="dock-button" data-page="ask" aria-label="Ask repository — preview destination"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><span>Ask repo</span></button>
+  </nav></div>
+</div>
+<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const pause = ms => new Promise(resolve => setTimeout(resolve, reducedMotion.matches ? 0 : ms));
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+const pages = {
+  overview: {title:'A little context. A clearer codebase.', description:'Your repository’s story will start here. Use the floating dock to try moving between views.', icon:'repo'},
+  history: {title:'Follow the history.', description:'Explore commits, branches, and the changes that shaped the repository.', icon:'branch'},
+  dependencies: {title:'See the connections.', description:'Understand how files and modules fit together.', icon:'network'},
+  health: {title:'Know where to look.', description:'Find change hotspots, shared ownership, and patterns worth exploring.', icon:'activity'},
+  evolution: {title:'Watch the code evolve.', description:'Compare branches and follow a file’s journey through time.', icon:'clock'},
+  learning: {title:'Find your starting point.', description:'Follow a guided reading path through an unfamiliar codebase.', icon:'book'},
+  ask: {title:'Ask your codebase.', description:'Get answers grounded in the repository’s actual history and source.', icon:'spark'}
+};
+let submitting = false;
+let activePage = 'overview';
+let navigationSequence = 0;
+let returning = false;
+let overflowBeforeTransition = '';
+const backgroundVideo = $('history-video');
+const connection = navigator.connection;
+let backgroundPaused = false;
+let playbackAttempt = 0;
+backgroundVideo.muted = true;
+backgroundVideo.defaultMuted = true;
+
+function backgroundAllowed() {
+  return !reducedMotion.matches && !connection?.saveData && !document.hidden && !$('welcome').hidden && !submitting && !backgroundPaused;
+}
+function updateMotionControl(playing) {
+  $('motion-control').hidden = reducedMotion.matches || Boolean(connection?.saveData);
+  const action = playing ? 'Pause' : 'Play';
+  $('motion-control').setAttribute('aria-label', `${action} background video`);
+  $('motion-label').textContent = `${action} background`;
+  $('motion-icon').setAttribute('href', playing ? '#i-pause' : '#i-play');
+}
+async function syncBackground() {
+  const attempt = ++playbackAttempt;
+  $('ambient').classList.toggle('still', reducedMotion.matches || Boolean(connection?.saveData));
+  if (!backgroundAllowed()) {
+    backgroundVideo.pause();
+    updateMotionControl(false);
+    return;
+  }
+  if (!backgroundVideo.getAttribute('src')) backgroundVideo.src = backgroundVideo.dataset.src;
+  try {
+    await backgroundVideo.play();
+    if (attempt !== playbackAttempt) return;
+    if (!backgroundAllowed()) { backgroundVideo.pause(); updateMotionControl(false); return; }
+    updateMotionControl(true);
+  } catch {
+    // Autoplay may be blocked. The original still remains visible; clicking Play retries.
+    if (attempt === playbackAttempt) updateMotionControl(false);
+  }
+}
+backgroundVideo.addEventListener('playing', () => {
+  if (!backgroundAllowed()) { backgroundVideo.pause(); return; }
+  $('ambient').classList.add('has-frame');
+  updateMotionControl(true);
+});
+backgroundVideo.addEventListener('error', () => {
+  $('ambient').classList.remove('has-frame');
+  updateMotionControl(false);
+});
+$('motion-control').addEventListener('click', () => {
+  backgroundPaused = !backgroundVideo.paused;
+  void syncBackground();
+});
+reducedMotion.addEventListener('change', () => { void syncBackground(); });
+connection?.addEventListener('change', () => { void syncBackground(); });
+document.addEventListener('visibilitychange', () => { void syncBackground(); });
+
+function parseRepository(raw) {
+  const value = raw.trim();
+  if (!value) throw new Error('Paste a public GitHub repository link to get started.');
+  let url;
+  try { url = new URL(/^(www\.)?github\.com\//i.test(value) ? 'https://' + value : value); }
+  catch { throw new Error('Use a link like https://github.com/owner/repository.'); }
+  if (url.protocol !== 'https:' || !['github.com','www.github.com'].includes(url.hostname.toLowerCase()) || url.username || url.password || url.port) {
+    throw new Error('Please use a public https://github.com/owner/repository link.');
+  }
+  const parts = url.pathname.replace(/\/+$/, '').split('/').slice(1);
+  const [owner, originalName, section, ...branchParts] = parts;
+  const name = originalName?.replace(/\.git$/, '');
+  if (!owner || !name || !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(owner) || !/^[a-z\d_.-]+$/i.test(name) || /^\.{1,2}$/.test(name)) {
+    throw new Error('Include both the owner and repository name: github.com/owner/repository.');
+  }
+  if (section && (section !== 'tree' || !branchParts.length || branchParts.some(p=>!p))) {
+    throw new Error('Paste the repository home link, or a link to one of its branches.');
+  }
+  if (parts.length > 2 && !section) throw new Error('Please remove extra slashes from the repository link.');
+  return { owner, name };
+}
+function setFormError(message) {
+  $('form-status').textContent = message;
+  $('input-shell').classList.add('invalid');
+  $('repo-url').setAttribute('aria-invalid','true');
+  $('repo-url').focus();
+}
+function clearError() {
+  $('form-status').textContent = '';
+  $('input-shell').classList.remove('invalid');
+  $('repo-url').removeAttribute('aria-invalid');
+}
+function setPageContent(page) {
+  const info = pages[page];
+  activePage = page;
+  $('page-title').textContent = info.title;
+  $('page-description').textContent = info.description;
+  $('overview-panel').hidden = page !== 'overview';
+  $('placeholder-panel').hidden = page === 'overview';
+  $('placeholder-icon').setAttribute('href', '#i-' + info.icon);
+  document.querySelectorAll('[data-page]').forEach(button=>{
+    if(button.dataset.page===page) button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
+  });
+  document.title = page === 'overview' ? 'GitWorld · Sample workspace' : `GitWorld · ${page} preview`;
+}
+function updateDockHint() {
+  const dock = $('dock');
+  $('dock-hint').textContent = dock.scrollWidth > dock.clientWidth + 2 ? 'Swipe the dock to explore all views' : 'Your workspace, one click away';
+}
+async function openWorkspace(repository) {
+  overflowBeforeTransition = document.body.style.overflow;
+  void syncBackground();
+  try {
+    $('repo-context').textContent = `${repository.owner} / ${repository.name}`;
+    setPageContent('overview');
+    $('form-status').textContent = 'Opening the preview. No repository is being cloned.';
+    $('repo-url').disabled = true;
+    $('submit').disabled = true;
+    $('repo-form').setAttribute('aria-busy','true');
+    const surface = $('transition-surface');
+    if (!reducedMotion.matches) {
+      const rect = $('input-shell').getBoundingClientRect();
+      surface.style.setProperty('--x', `${rect.left}px`);
+      surface.style.setProperty('--y', `${rect.top}px`);
+      surface.style.setProperty('--sx', String(rect.width / innerWidth));
+      surface.style.setProperty('--sy', String(rect.height / innerHeight));
+      surface.hidden = false;
+      surface.classList.remove('expanded','finished');
+      // Flush the starting position once; no per-frame JS or graph layout work.
+      void surface.offsetWidth;
+      document.body.style.overflow = 'hidden';
+      $('welcome').classList.add('leaving');
+      $('welcome').inert = true;
+      await nextFrame();
+      surface.classList.add('expanded');
+      await pause(435);
+    }
+    $('welcome').hidden = true;
+    $('workspace').hidden = false;
+    $('workspace').classList.add('arriving');
+    $('skip').href = '#page-title';
+    $('skip').textContent = 'Skip to workspace';
+    window.scrollTo({top:0,behavior:'instant'});
+    surface.classList.add('finished');
+    await pause(160);
+    surface.hidden = true;
+    document.body.style.overflow = overflowBeforeTransition;
+    $('page-title').focus({preventScroll:true});
+    $('announcer').textContent = 'Sample workspace opened. Repository data has not been fetched.';
+    updateDockHint();
+  } catch (error) {
+    $('workspace').hidden = true;
+    $('welcome').hidden = false;
+    setFormError('The preview could not open. Please try again.');
+    console.error(error);
+  } finally {
+    submitting = false;
+    $('welcome').inert = false;
+    $('welcome').classList.remove('leaving');
+    $('transition-surface').hidden = true;
+    document.body.style.overflow = overflowBeforeTransition;
+    $('repo-url').disabled = false;
+    $('submit').disabled = false;
+    $('repo-form').removeAttribute('aria-busy');
+    void syncBackground();
+  }
+}
+$('repo-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  if(submitting || returning) return;
+  clearError();
+  let repository;
+  try { repository = parseRepository($('repo-url').value); }
+  catch(error) { setFormError(error.message); return; }
+  submitting = true;
+  void openWorkspace(repository);
+});
+// Pasting and typing only edit the field. Submission is the form's Enter/button action.
+$('repo-url').addEventListener('input',()=>{ if(!submitting) clearError(); });
+async function navigate(page) {
+  if(!pages[page] || $('workspace').hidden || submitting || returning) return;
+  const sequence = ++navigationSequence;
+  const frame = $('page-frame');
+  if(page===activePage) {
+    frame.classList.remove('switching','entering');
+    return;
+  }
+  frame.classList.remove('entering');
+  frame.classList.add('switching');
+  await pause(140);
+  if(sequence!==navigationSequence) return;
+  setPageContent(page);
+  frame.classList.remove('switching');
+  frame.classList.add('entering');
+  $('announcer').textContent = `${page === 'overview' ? 'Repository overview' : page + ' placeholder'} opened.`;
+  const selected = document.querySelector(`[data-page="${page}"]`);
+  selected.scrollIntoView?.({block:'nearest',inline:'nearest',behavior:reducedMotion.matches?'instant':'smooth'});
+  await pause(270);
+  if(sequence===navigationSequence) frame.classList.remove('entering');
+}
+$('dock').addEventListener('click',event=>{
+  const button = event.target.closest('[data-page]');
+  if(button) void navigate(button.dataset.page);
+});
+$('dock').addEventListener('keydown',event=>{
+  if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+  const buttons = [...$('dock').querySelectorAll('button')];
+  const index = buttons.indexOf(document.activeElement);
+  if(index<0) return;
+  event.preventDefault();
+  const nextIndex = event.key==='Home' ? 0 : event.key==='End' ? buttons.length-1 : (index+(event.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;
+  buttons[nextIndex].focus();
+  buttons[nextIndex].scrollIntoView?.({block:'nearest',inline:'nearest',behavior:reducedMotion.matches?'instant':'smooth'});
+});
+$('back').addEventListener('click',async()=>{
+  if(submitting || returning) return;
+  returning = true;
+  ++navigationSequence;
+  $('workspace').classList.add('returning');
+  await pause(180);
+  $('workspace').hidden = true;
+  $('workspace').classList.remove('returning','arriving');
+  $('page-frame').classList.remove('switching','entering');
+  $('welcome').hidden = false;
+  $('skip').href='#repo-url';
+  $('skip').textContent='Skip to repository input';
+  document.title='GitWorld · Start with a repository';
+  clearError();
+  window.scrollTo({top:0,behavior:'instant'});
+  $('repo-url').focus({preventScroll:true});
+  $('repo-url').select();
+  $('announcer').textContent='Ready for a repository link.';
+  returning = false;
+  void syncBackground();
+});
+window.addEventListener('resize',()=>{if(!$('workspace').hidden) updateDockHint();},{passive:true});
+void syncBackground();
+</script>
+</body>
+</html>
